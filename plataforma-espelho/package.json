@@ -1,0 +1,13 @@
+{
+  "name": "plataforma-espelho",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Espelho de vendas 3D + gestão de condomínio no mesmo prédio (Fase 1 / MVP).",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning server/index.js",
+    "reset": "node --no-warnings=ExperimentalWarning server/index.js --reset",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  }
+}
