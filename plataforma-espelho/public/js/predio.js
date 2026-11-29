@@ -8,18 +8,18 @@
 //  - FonteProcedural: gera um prédio de teste no próprio navegador (não depende de renders do cliente).
 //  - FonteImagens: carrega renders reais `seq/{periodo}/{angulo}.webp` + `seq/mask/{angulo}.png` (caderno da Etapa 4).
 //
-// Codificação da cor da máscara: R = andar × 20, G = coluna × 40, B = 255 (torre 1). Pixels de borda que o
-// antialiasing mistura não passam na validação e são ignorados.
+// Codificação da cor da máscara (caderno da Etapa 4): R = andar, G = coluna, B = 255 (torre 1). Só pixels com
+// B exatamente 255 contam: as bordas que o antialiasing mistura com o fundo preto ficam com B < 255 e são ignoradas.
 
 const LARG = 960, ALT = 640;
-export const chaveDe = (andar, coluna) => andar * 16 + coluna;
+export const chaveDe = (andar, coluna) => andar * 256 + coluna;
 
 function decodificarMascara(rgba) {
   const n = rgba.length / 4;
-  const chaves = new Uint8Array(n);
+  const chaves = new Uint32Array(n);
   for (let i = 0; i < n; i++) {
     const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
-    if (b === 255 && r && g && r % 20 === 0 && g % 40 === 0) chaves[i] = chaveDe(r / 20, g / 40);
+    if (b === 255 && r && g) chaves[i] = chaveDe(r, g);
   }
   return chaves;
 }
@@ -38,7 +38,10 @@ function agrupar(chaves) {
 
 export class FonteProcedural {
   constructor({ andares, colunas, passo = 10 }) {
-    Object.assign(this, { andares, colunas, passo, total: 360 / passo, cache: new Map() });
+    // Metade das colunas fica na fachada da frente, o resto nos fundos.
+    const frente = Math.ceil(colunas / 2);
+    Object.assign(this, { andares, colunas, passo, total: 360 / passo, cache: new Map(), frente,
+      colsFrente: Array.from({ length: frente }, (_, i) => i + 1), colsFundos: Array.from({ length: colunas - frente }, (_, i) => frente + i + 1) });
   }
   async quadro(i, periodo) {
     const k = `${periodo}:${i}`;
@@ -49,8 +52,8 @@ export class FonteProcedural {
     const noite = periodo === 'noite';
     const th = (i * this.passo * Math.PI) / 180;
     const cos = Math.cos(th), sin = Math.sin(th);
-    const W = 3.4, D = 2.3, terreo = 0.75, fh = 0.52, H = terreo + this.andares * fh;
-    const s = Math.min(LARG / 7.2, (ALT - 90) / (H + 1.4)), k = 0.28, cx = LARG / 2, base = ALT - 70;
+    const W = Math.max(3.4, 1.6 * Math.max(this.colsFrente.length, this.colsFundos.length)), D = 2.3, terreo = 0.75, fh = 0.52, H = terreo + this.andares * fh;
+    const s = Math.min(LARG / (W + 3.8), (ALT - 90) / (H + 1.4)), k = 0.28, cx = LARG / 2, base = ALT - 70;
     const P = (x, y, z) => [cx + (x * cos + z * sin) * s, base - y * s + (-x * sin + z * cos) * s * k];
     const foto = new OffscreenCanvas(LARG, ALT), fc = foto.getContext('2d');
     const masc = new OffscreenCanvas(LARG, ALT), mc = masc.getContext('2d', { willReadFrequently: true });
@@ -68,11 +71,11 @@ export class FonteProcedural {
     fc.fillStyle = 'rgba(0,0,0,.25)';
     poly(fc, [P(-W / 2 - .3, 0, -D / 2 - .3), P(W / 2 + .3, 0, -D / 2 - .3), P(W / 2 + .3, 0, D / 2 + .3), P(-W / 2 - .3, 0, D / 2 + .3)]);
 
-    // faces: frente (z+) tem colunas 1–2, fundos (z−) colunas 3–4; laterais decorativas
+    // faces: frente (z+) com a primeira metade das colunas, fundos (z−) com o resto; laterais decorativas
     const faces = [
-      { n: [0, 1], o: [-W / 2, D / 2], u: [1, 0], w: W, cols: [1, 2] },
+      { n: [0, 1], o: [-W / 2, D / 2], u: [1, 0], w: W, cols: this.colsFrente },
       { n: [1, 0], o: [W / 2, D / 2], u: [0, -1], w: D, cols: [] },
-      { n: [0, -1], o: [W / 2, -D / 2], u: [-1, 0], w: W, cols: [3, 4] },
+      { n: [0, -1], o: [W / 2, -D / 2], u: [-1, 0], w: W, cols: this.colsFundos },
       { n: [-1, 0], o: [-W / 2, -D / 2], u: [0, 1], w: D, cols: [] },
     ];
     const sol = noite ? [0.2, 0.4] : [0.55, 0.8];
@@ -99,7 +102,7 @@ export class FonteProcedural {
         f.cols.forEach((col, b) => {
           const bw = f.w / f.cols.length, u0 = b * bw + 0.1, u1 = (b + 1) * bw - 0.1;
           // máscara: toda a área visível da unidade (vidro + varanda + guarda-corpo)
-          mc.fillStyle = `rgb(${andar * 20},${col * 40},255)`;
+          mc.fillStyle = `rgb(${andar},${col},255)`;
           poly(mc, [pt(u0, v0 + 0.03), pt(u1, v0 + 0.03), pt(u1, v0 + fh - 0.03), pt(u0, v0 + fh - 0.03)]);
           // vidro
           const aceso = noite && ((andar * 7 + col * 3) % 5 < 3);
@@ -117,7 +120,7 @@ export class FonteProcedural {
       }
     }
     // árvores em primeiro plano (não tapam unidades na máscara — regra do caderno)
-    for (const [tx, tz] of [[-2.6, 2.2], [2.7, 2.1], [-2.9, -1.8], [2.9, -1.5]]) {
+    for (const [tx, tz] of [[-(W / 2 + 0.9), 2.2], [W / 2 + 1, 2.1], [-(W / 2 + 1.2), -1.8], [W / 2 + 1.2, -1.5]]) {
       const [x, y] = P(tx, 0, tz);
       const rz = -tx * sin + tz * cos;
       if (rz < 0) continue;
@@ -132,7 +135,7 @@ export class FonteProcedural {
 
 export class FonteImagens {
   /** base: pasta com {periodo}/{angulo 3 dígitos}.webp e mask/{angulo}.png */
-  constructor({ base, passo = 10 }) { Object.assign(this, { base, passo, total: 360 / passo, cache: new Map() }); }
+  constructor({ base, passo = 10, frente = 2 }) { Object.assign(this, { base, passo, frente, total: 360 / passo, cache: new Map() }); }
   async quadro(i, periodo) {
     const k = `${periodo}:${i}`;
     if (!this.cache.has(k)) this.cache.set(k, (async () => {
@@ -186,8 +189,8 @@ export class Predio {
   girar() { this.giro = true; const t = () => { if (!this.giro) return; this.i = (this.i + 1) % this.fonte.total; this.desenhar(); this.timer = setTimeout(t, 110); }; t(); }
   parar() { this.giro = false; clearTimeout(this.timer); }
 
-  /** Centraliza o ângulo em que a unidade aparece (frente = colunas 1–2, fundos = 3–4). */
-  mostrarUnidade(u) { if (!u) return; const alvo = u.coluna <= 2 ? 0 : 180; const atual = this.i * this.fonte.passo; if (Math.abs(((atual - alvo + 540) % 360) - 180) > 60) this.irPara(alvo); }
+  /** Centraliza o ângulo em que a unidade aparece (frente ou fundos). */
+  mostrarUnidade(u) { if (!u) return; const alvo = u.coluna <= (this.fonte.frente ?? 2) ? 0 : 180; const atual = this.i * this.fonte.passo; if (Math.abs(((atual - alvo + 540) % 360) - 180) > 60) this.irPara(alvo); }
 
   geometria() {
     const r = this.el.getBoundingClientRect(), dpr = devicePixelRatio || 1;

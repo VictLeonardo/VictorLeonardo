@@ -1,5 +1,5 @@
-import { h, fmt, tag, toast, vazio, baixar } from '../ui.js';
-import { estado, get, pode } from '../api.js';
+import { h, fmt, tag, toast, vazio, baixar, formulario } from '../ui.js';
+import { estado, get, post, pode } from '../api.js';
 import { modalChamado } from './condominio.js';
 
 const TIPO_CONTA = { condominio: 'Condomínio', luz: 'Luz', agua: 'Água', gas: 'Gás' };
@@ -54,6 +54,17 @@ export async function ajustes(el) {
     h('h1', {}, 'Ajustes'),
     h('section', { class: 'bloco' }, h('h3', {}, 'Sua conta'), h('p', {}, `${me.usuario.nome} · ${me.usuario.email} · perfil `, tag(me.usuario.papel, 'info')),
       h('p', { class: 'sub' }, `Permissões: ${me.permissoes.join(', ')}`), me.alcada_desconto ? h('p', { class: 'sub' }, `Alçada de desconto: até ${me.alcada_desconto}%`) : null),
+    h('section', { class: 'bloco estreito' }, h('h3', {}, 'Trocar senha'),
+      formulario([
+        { nome: 'atual', rotulo: 'Senha atual', tipo: 'password', obrig: true },
+        { nome: 'nova', rotulo: 'Nova senha (mín. 8 caracteres)', tipo: 'password', obrig: true },
+        { nome: 'confirma', rotulo: 'Repita a nova senha', tipo: 'password', obrig: true },
+      ], { rotulo: 'Trocar senha', enviar: async (v) => {
+        if (v.nova !== v.confirma) throw new Error('As senhas novas não conferem.');
+        await post('/api/me/senha', { atual: v.atual, nova: v.nova });
+        toast('Senha alterada. Outras sessões foram encerradas.');
+        document.querySelectorAll('.estreito input').forEach((i) => { i.value = ''; });
+      } })),
     pode('admin') || me.usuario.papel === 'admin' ? h('section', { class: 'bloco' }, h('h3', {}, 'Dados'),
       h('button', { onclick: async () => { const d = await get('/api/exportar'); baixar(`exportacao-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(d, null, 2)); toast('Exportado'); } }, '⬇ Exportar dados (JSON)'),
       h('p', { class: 'sub' }, 'Para restaurar a demonstração: pare o servidor e rode `npm run reset`, depois `npm start`.')) : null,

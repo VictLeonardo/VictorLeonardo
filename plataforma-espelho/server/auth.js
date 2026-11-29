@@ -20,12 +20,13 @@ export const SESSAO_HORAS = 12;
 /**
  * RF-02 — permissões por papel. Cada rota declara a permissão que exige.
  * vendas.ver / vendas.operar (reservar, propor) / vendas.gerir (bloquear, aprovar desconto, preços)
+ * cadastros (empreendimento, plantas, unidades, importação) / condominio.cadastros (áreas e armários) / usuarios (só admin)
  */
 export const PERMISSOES = {
   admin: ['*'],
-  gestor: ['vendas.ver', 'vendas.operar', 'vendas.gerir', 'dashboard', 'auditoria', 'condominio.ver'],
+  gestor: ['vendas.ver', 'vendas.operar', 'vendas.gerir', 'dashboard', 'auditoria', 'condominio.ver', 'cadastros'],
   corretor: ['vendas.ver', 'vendas.operar', 'dashboard'],
-  sindico: ['condominio.ver', 'portaria', 'chamados', 'financeiro', 'reservas', 'comunicados', 'moradores', 'auditoria', 'vendas.ver'],
+  sindico: ['condominio.ver', 'portaria', 'chamados', 'financeiro', 'reservas', 'comunicados', 'moradores', 'auditoria', 'vendas.ver', 'condominio.cadastros'],
   porteiro: ['condominio.ver', 'portaria', 'moradores.ver'],
   morador: ['app'],
 };

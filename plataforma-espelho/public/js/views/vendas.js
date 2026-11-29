@@ -104,6 +104,8 @@ export async function espelho(el, args, modoInicial) {
 
 function painelEmpreendimento(d, base) {
   const us = d.unidades, emp = d.empreendimento;
+  if (!us.length) return h('div', {}, h('h2', {}, emp.nome), h('p', { class: 'sub' }, 'Este empreendimento ainda não tem unidades.'),
+    pode('cadastros') ? h('div', { class: 'acoes' }, h('a', { class: 'botao primario', href: '#/cadastros/unidades' }, 'Cadastrar unidades'), h('a', { class: 'botao', href: '#/cadastros/importacao' }, 'Importar planilha')) : null);
   const cont = (s) => us.filter((u) => u.status === s).length;
   const vgv = us.reduce((s, u) => s + (u.preco || 0), 0);
   const vendido = us.filter((u) => u.status === 'vendido').reduce((s, u) => s + (u.preco || 0), 0);

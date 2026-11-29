@@ -305,3 +305,25 @@ details.bloco summary { cursor: pointer; font-weight: 600; }
   .kanban { grid-template-columns: repeat(5, 80vw); }
 }
 .painel-lateral .cartao strong { font-size: 14.5px; }
+
+/* ---------- cadastros ---------- */
+.abas { display: flex; gap: 4px; border-bottom: 1px solid var(--borda); margin: 4px 0 14px; overflow-x: auto; }
+.abas a { padding: 8px 14px; color: var(--txt2); border-bottom: 2px solid transparent; white-space: nowrap; font-weight: 600; }
+.abas a:hover { color: var(--txt); text-decoration: none; }
+.abas a.on { color: var(--acento); border-color: var(--acento); }
+.passos { list-style: none; padding: 0; display: grid; gap: 6px; }
+.passos li { color: var(--txt2); }
+.passos li.feito, .passos li.feito a { color: var(--ok); }
+.zona-arquivo { display: grid; place-items: center; gap: 4px; padding: 28px 16px; margin: 12px 0; border: 2px dashed var(--borda); border-radius: var(--raio); cursor: pointer; text-align: center; color: var(--txt2); }
+.zona-arquivo:hover, .zona-arquivo.alvo { border-color: var(--acento); background: color-mix(in srgb, var(--acento) 8%, transparent); }
+.zona-arquivo strong { color: var(--txt); }
+.relatorio { display: grid; gap: 8px; margin-top: 12px; }
+.relatorio h4, .bloco h4 { margin: 10px 0 4px; font-size: 13px; }
+.relatorio ul, .regras { margin: 4px 0; padding-left: 18px; color: var(--txt2); }
+.senha-provisoria { font: 600 18px ui-monospace, monospace; letter-spacing: .06em; background: var(--bg3); padding: 8px 12px; border-radius: 8px; display: inline-block; user-select: all; }
+code.senha-provisoria { font-size: 13px; padding: 2px 6px; }
+.bolinha { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.tabela tr.inativo td { opacity: .55; }
+.bloco.estreito { max-width: 460px; }
+.chip .link { margin-left: 4px; font-size: 11px; color: inherit; }
+input[type=color] { padding: 2px; height: 36px; width: 70px; }

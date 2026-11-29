@@ -22,7 +22,8 @@ As decisões abaixo foram **adotadas como padrão provisório** para conseguir i
 | RF-01 Login (e-mail/senha) | ✅ senhas com scrypt, sessão em cookie HttpOnly de 12 h. SSO e 2FA ficam para depois | `server/auth.js` |
 | RF-02 Perfis e permissões | ✅ admin, gestor, corretor, síndico, porteiro, morador; cada rota declara a permissão | `server/auth.js` |
 | RF-03 Multi-empreendimento | ✅ seletor no topo; isolamento por empresa no servidor | `server/app.js` |
-| RF-04 Cadastros | ⚠️ parcial: plantas, unidades, áreas, armários vêm da carga inicial; faltam as telas de cadastro e a planilha de importação (Peça 14) | `server/seed.js` |
+| RF-04 Cadastros | ✅ empreendimento, plantas com ambientes, unidades (gerador de grade), áreas comuns, armários e usuários (senha provisória, reset, desativar). Exclusão bloqueada quando há histórico. Torres/blocos e depósitos ainda não | tela *Cadastros* |
+| Peça 14 Planilha de importação | ✅ modelo `.xlsx` com 8 abas, listas suspensas e instruções; validação por aba e linha sem gravar; importação atômica; reimportação atualiza sem duplicar | `docs/planilha-importacao-modelo.xlsx`, `server/importacao.js` |
 | RF-05 Tabela de preços versionada | ✅ regra paramétrica, histórico, reprecifica só o estoque, com auditoria | tela *Tabela de preços* |
 | RF-06/07/08 Espelho 3D | ✅ técnica imagem + máscara, clique abre a unidade, deep link `#/espelho/801`, câmeras, zoom, giro, dia/noite, salvar imagem, tela cheia, filtro por planta, legenda | `public/js/predio.js` |
 | RF-09 Espelho em grade e exportação | ✅ grade + CSV (PDF com layout fica para depois) | painel lateral |
@@ -58,7 +59,9 @@ As decisões abaixo foram **adotadas como padrão provisório** para conseguir i
 
 - [ ] Responder as decisões 2 e 6 e confirmar 1, 3 e 4
 - [ ] Etapa 1: roteiro de entrevistas (Peça 3) e checklist de materiais (Peça 4)
-- [ ] Peça 14: planilha de importação de unidades, plantas e preços reais
-- [ ] Telas de cadastro (empreendimento, plantas, unidades, usuários)
+- [x] Peça 14: planilha de importação de unidades, plantas e preços reais
+- [x] Telas de cadastro (empreendimento, plantas, unidades, usuários)
+- [ ] Enviar o modelo da planilha ao cliente piloto e importar os dados reais
+- [ ] Torres/blocos (hoje cada empreendimento é uma torre)
 - [ ] Peça 13: caderno de especificação dos renders para o estúdio
 - [ ] Migrar para PostgreSQL quando houver servidor de produção

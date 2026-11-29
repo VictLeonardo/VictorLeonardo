@@ -3,6 +3,7 @@ import { estado, get, post, pode, ouvirMudancas, pararMudancas } from './api.js'
 import * as vendas from './views/vendas.js';
 import * as cond from './views/condominio.js';
 import * as outros from './views/outros.js';
+import { cadastros } from './views/cadastros.js';
 
 const MENU = [
   { grupo: 'Vendas', itens: [
@@ -23,18 +24,24 @@ const MENU = [
     { rota: 'moradores', rotulo: 'Moradores', icone: '🏠', perm: 'moradores.ver', badge: 'habitadas' },
   ] },
   { grupo: 'Morador', itens: [{ rota: 'app', rotulo: 'Meu apartamento', icone: '📱', perm: 'app' }] },
-  { grupo: 'Gestão', itens: [{ rota: 'auditoria', rotulo: 'Auditoria', icone: '🧾', perm: 'auditoria' }] },
+  { grupo: 'Gestão', itens: [
+    { rota: 'cadastros', rotulo: 'Cadastros', icone: '🗂️', perm: ['cadastros', 'condominio.cadastros'] },
+    { rota: 'cadastros/importacao', rotulo: 'Importar planilha', icone: '📥', perm: 'cadastros' },
+    { rota: 'cadastros/usuarios', rotulo: 'Usuários', icone: '🔑', perm: 'usuarios' },
+    { rota: 'auditoria', rotulo: 'Auditoria', icone: '🧾', perm: 'auditoria' },
+  ] },
 ];
 
 const ROTAS = {
   espelho: vendas.espelho, condominio: vendas.espelhoCondominio, geral: vendas.geral, unidades: vendas.unidades, clientes: vendas.clientes,
   propostas: vendas.propostas, precos: vendas.precos,
   portaria: cond.portaria, chamados: cond.chamados, financeiro: cond.financeiro, reservas: cond.reservas, comunicados: cond.comunicados, moradores: cond.moradores,
-  app: outros.appMorador, auditoria: outros.auditoria, ajustes: outros.ajustes,
+  app: outros.appMorador, auditoria: outros.auditoria, ajustes: outros.ajustes, cadastros,
 };
 
 const raiz = document.getElementById('app');
 let telaAtual = null;
+let ouvindoEmps = false;
 let badges = {};
 
 async function iniciar() {
@@ -45,6 +52,17 @@ async function iniciar() {
   estado.emp = emps.find((e) => e.id === salvo)?.id || emps[0]?.id;
   ouvirMudancas((m) => { telaAtual?.aoMudar?.(m); atualizarBadges(); });
   montarShell();
+  if (!ouvindoEmps) {
+    ouvindoEmps = true;
+    // Cadastro/importação criou ou renomeou um empreendimento: atualiza o seletor e troca para ele.
+    window.addEventListener('empreendimentos', async (e) => {
+      estado.me = await get('/api/me');
+      if (e.detail?.id) { estado.emp = e.detail.id; localStorageSet('emp', estado.emp); }
+      ouvirMudancas((m) => { telaAtual?.aoMudar?.(m); atualizarBadges(); });
+      montarShell();
+      rotear();
+    });
+  }
   window.addEventListener('hashchange', rotear);
   rotear();
 }
@@ -108,13 +126,15 @@ const tag = (t) => h('span', { class: 'chip mute' }, t);
 
 function montarMenu() {
   elMenu.replaceChildren();
-  const rotaAtual = location.hash.replace(/^#\//, '').split('/')[0];
+  const caminho = location.hash.replace(/^#\//, '');
+  const rotaAtual = caminho.split('/')[0];
+  const ativa = (r) => (r.includes('/') ? caminho.startsWith(r) : r === rotaAtual && !MENU.some((g) => g.itens.some((i) => i.rota.includes('/') && caminho.startsWith(i.rota))));
   for (const g of MENU) {
-    const itens = g.itens.filter((i) => pode(i.perm) && !(i.semVendas && pode('vendas.ver') && estado.me.usuario.papel !== 'sindico'));
+    const itens = g.itens.filter((i) => [].concat(i.perm).some(pode) && !(i.semVendas && pode('vendas.ver') && estado.me.usuario.papel !== 'sindico'));
     if (!itens.length) continue;
     elMenu.append(h('div', { class: 'grupo' }, g.grupo));
     for (const i of itens) {
-      elMenu.append(h('a', { href: `#/${i.rota}`, class: rotaAtual === i.rota ? 'ativo' : '', 'aria-current': rotaAtual === i.rota ? 'page' : null, onclick: () => document.body.classList.remove('menu-aberto') },
+      elMenu.append(h('a', { href: `#/${i.rota}`, class: ativa(i.rota) ? 'ativo' : '', 'aria-current': ativa(i.rota) ? 'page' : null, onclick: () => document.body.classList.remove('menu-aberto') },
         h('span', { class: 'ic', 'aria-hidden': 'true' }, i.icone), h('span', {}, i.rotulo), i.badge && badges[i.badge] ? h('span', { class: 'badge' }, badges[i.badge]) : null));
     }
   }

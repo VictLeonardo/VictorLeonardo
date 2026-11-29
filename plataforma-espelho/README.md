@@ -37,6 +37,12 @@ npm run reset
 
 `reset` apaga o banco; o próximo `npm start` recria a demonstração. Variáveis: `PORT` (padrão 3000) e `DB_FILE`.
 
+## Cadastros e importação
+
+Em **Gestão › Cadastros** ficam o empreendimento, as plantas (com ambientes), as unidades (com o gerador de grade andar × coluna), as áreas comuns, os armários da portaria e, para o administrador, os usuários. O síndico vê só áreas comuns e armários.
+
+Em **Gestão › Importar planilha** você baixa o modelo `.xlsx` (em branco, ou já preenchido com os dados atuais), preenche no Excel ou no Google Sheets e envia de volta. O sistema valida tudo e mostra os erros por aba e linha; só grava quando não houver erro. Uma cópia do modelo está em [`docs/planilha-importacao-modelo.xlsx`](docs/planilha-importacao-modelo.xlsx) para mandar ao cliente.
+
 ## Estrutura
 
 ```
@@ -46,6 +52,9 @@ server/
   rules.js     regras de negócio puras (preço, simulação, juros, protocolos)
   schema.sql   modelo de dados com as regras de integridade
   seed.js      dados de demonstração
+  cadastros.js rotas de cadastro, usuários e importação
+  importacao.js planilha de importação (modelo, validação, gravação)
+  xlsx.js      leitura e escrita de .xlsx sem dependências
 public/
   js/predio.js visualizador por imagens + máscaras
   js/views/    telas de vendas, condomínio e morador
@@ -55,6 +64,6 @@ docs/          documentação do projeto e registro de decisões
 
 ## O 3D a partir de imagens
 
-O prédio é uma sequência de imagens (uma a cada 10°) com uma **máscara** por imagem, em que cada unidade tem uma cor lisa (R = andar × 20, G = coluna × 40, B = 255). O clique lê a cor da máscara; o status pinta só os pixels daquela cor.
+O prédio é uma sequência de imagens (uma a cada 10°) com uma **máscara** por imagem, em que cada unidade tem uma cor lisa (R = andar, G = coluna, B = 255). O clique lê a cor da máscara; o status pinta só os pixels daquela cor.
 
-Hoje as imagens são geradas no navegador (`FonteProcedural`) para não depender de renders. Para usar renders reais do estúdio, troque por `FonteImagens({ base: '/seq' })` e coloque os arquivos em `public/seq/{dia,noite}/{000..350}.webp` e `public/seq/mask/{000..350}.png`, seguindo o caderno de renders da Etapa 4.
+Hoje as imagens são geradas no navegador (`FonteProcedural`) para não depender de renders. Para usar renders reais do estúdio, troque por `FonteImagens({ base: '/seq', frente: <colunas na fachada da frente> })` e coloque os arquivos em `public/seq/{dia,noite}/{000..350}.webp` e `public/seq/mask/{000..350}.png`, seguindo o caderno de renders da Etapa 4.

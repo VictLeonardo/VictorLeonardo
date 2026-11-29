@@ -23,12 +23,12 @@ export class Router {
   }
 }
 
-export async function lerJson(req) {
+export async function lerJson(req, limite = 1_000_000) {
   const partes = [];
   let total = 0;
   for await (const p of req) {
     total += p.length;
-    if (total > 1_000_000) throw new RegraErro('Corpo da requisição muito grande.', 413);
+    if (total > limite) throw new RegraErro('Corpo da requisição muito grande.', 413);
     partes.push(p);
   }
   if (!partes.length) return {};
@@ -37,8 +37,9 @@ export async function lerJson(req) {
 }
 
 export function enviar(res, status, corpo, headers = {}) {
-  const txt = typeof corpo === 'string' ? corpo : JSON.stringify(corpo);
-  res.writeHead(status, { 'content-type': typeof corpo === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8', ...headers });
+  const bruto = typeof corpo === 'string' || Buffer.isBuffer(corpo);
+  const txt = bruto ? corpo : JSON.stringify(corpo);
+  res.writeHead(status, { 'content-type': bruto ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8', ...headers });
   res.end(txt);
 }
 

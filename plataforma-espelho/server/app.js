@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router, lerJson, enviar, exigir } from './http.js';
+import { registrarCadastros } from './cadastros.js';
 import { conferirSenha, novoToken, SESSAO_HORAS, pode, PERMISSOES } from './auth.js';
 import {
   RegraErro, simularProposta, precisaAprovacao, ALCADA_DESCONTO, valorAtualizado, diasEntre, conversao, inadimplencia,
@@ -842,6 +843,8 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     c.req.on('close', () => { clearInterval(pulso); set.delete(res); });
   });
 
+  registrarCadastros(r, { db, agora, auditar, publicar, doEmp, naoEncontrado, listarUnidades });
+
   // ---------- handler principal ----------
   async function handler(req, res) {
     const url = new URL(req.url, 'http://x');
@@ -867,7 +870,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
       if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
         // CSRF: exige JSON (formulários de outros sites não conseguem mandar este content-type sem CORS).
         if (req.headers['content-length'] !== '0' && req.headers['content-type'] && !req.headers['content-type'].startsWith('application/json')) return enviar(res, 415, { erro: 'Use application/json.' });
-        c.body = await lerJson(req);
+        c.body = await lerJson(req, rota.opcoes.limite);
       }
       if (rota.opcoes.sse) return rota.handler(c);
       const out = await rota.handler(c);
