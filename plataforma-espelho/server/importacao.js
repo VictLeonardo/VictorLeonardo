@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { escreverXlsx, lerXlsx } from './xlsx.js';
 import { hashSenha } from './auth.js';
 import { precoUnidade, addHoras, ETAPAS } from './rules.js';
+import { CODIGO_TORRE, criarTorre, atualizarRotulos, sincronizarResumo } from './torres.js';
 
 const SIMNAO = ['Sim', 'Não'];
 const STATUS = { disponivel: 'disponivel', reservado: 'reservado', vendido: 'vendido', bloqueado: 'bloqueado' };
@@ -21,9 +22,16 @@ export const ABAS = [
     ['bairro', 'Bairro', 'texto', false, null, 20],
     ['situacao', 'Situação', 'enum', false, SITUACOES, 20],
     ['entrega', 'Entrega (AAAA-MM)', 'mes', false, null, 18, 'Mês de entrega das chaves, ex.: 2028-06.'],
-    ['andares', 'Andares', 'int', true, null, 10, 'Número de andares com unidades.'],
-    ['unidades_por_andar', 'Unidades por andar', 'int', true, null, 18, 'Máximo de colunas por andar.'],
+    ['andares', 'Andares', 'int', false, null, 10, 'Só para torre única, sem a aba Torres.'],
+    ['unidades_por_andar', 'Unidades por andar', 'int', false, null, 18, 'Só para torre única, sem a aba Torres.'],
     ['sindico', 'Síndico(a)', 'texto', false, null, 24],
+  ] },
+  { chave: 'torres', nome: 'Torres', colunas: [
+    ['codigo', 'Código', 'texto', true, null, 10, 'Curto (A, B, T2): entra na identificação do apto, ex.: A-101.'],
+    ['nome', 'Nome', 'texto', true, null, 22, 'Ex.: Torre A, Bloco Jasmim.'],
+    ['andares', 'Andares', 'int', true, null, 10],
+    ['unidades_por_andar', 'Unidades por andar', 'int', true, null, 18],
+    ['ordem', 'Ordem', 'int', false, null, 8, 'Ordem de exibição.'],
   ] },
   { chave: 'corretores', nome: 'Corretores', colunas: [
     ['nome', 'Nome', 'texto', true, null, 26],
@@ -47,7 +55,8 @@ export const ABAS = [
     ['agio_vista', 'Ágio vista privilegiada (R$/m²)', 'num', true, null, 28],
   ] },
   { chave: 'unidades', nome: 'Unidades', colunas: [
-    ['numero', 'Apto', 'texto', true, null, 10],
+    ['torre', 'Torre (código)', 'texto', false, null, 12, 'Obrigatório quando há mais de uma torre.'],
+    ['numero', 'Apto', 'texto', true, null, 10, 'Número dentro da torre (101).'],
     ['andar', 'Andar', 'int', true, null, 8],
     ['coluna', 'Coluna', 'int', true, null, 8, 'Posição no andar: 1 = primeira.'],
     ['planta', 'Planta (código)', 'texto', true, null, 14],
@@ -91,17 +100,18 @@ export function gerarModelo(db, { emp = null, preenchido = false } = {}) {
   const linhas = Object.fromEntries(ABAS.map((a) => [a.chave, []]));
   if (preenchido && emp) {
     const e = db.get(`SELECT * FROM empreendimento WHERE id=?`, emp);
-    linhas.empreendimento.push([e.nome, e.bairro, e.situacao, e.entrega, e.andares, e.unidades_por_andar, e.sindico]);
+    linhas.empreendimento.push([e.nome, e.bairro, e.situacao, e.entrega, null, null, e.sindico]);
+    for (const t of db.all(`SELECT * FROM torre WHERE empreendimento_id=? ORDER BY ordem, codigo`, emp)) linhas.torres.push([t.codigo, t.nome, t.andares, t.unidades_por_andar, t.ordem]);
     for (const c of db.all(`SELECT nome,email,cor FROM usuario WHERE empresa_id=? AND papel='corretor' AND ativo=1 ORDER BY nome`, e.empresa_id)) linhas.corretores.push([c.nome, c.email, c.cor]);
     for (const p of db.all(`SELECT * FROM planta WHERE empreendimento_id=? ORDER BY codigo`, emp))
       linhas.plantas.push([p.codigo, p.nome, p.quartos, p.suites, p.vagas, p.area, p.taxa_condominio, JSON.parse(p.ambientes_json).map((a) => `${a.nome} ${String(a.m2).replace('.', ',')}`).join('; ')]);
     for (const t of db.all(`SELECT * FROM tabela_preco WHERE empreendimento_id=? AND ativa=1`, emp)) linhas.precos.push([t.competencia, t.base_m2, t.incremento_andar, t.agio_vista]);
-    for (const u of db.all(`SELECT u.*, p.codigo planta, v.data data_venda, v.valor valor_venda, cv.nome comprador, cv.telefone tel_comprador, uv.email corretor_venda,
+    for (const u of db.all(`SELECT u.*, t.codigo torre, p.codigo planta, v.data data_venda, v.valor valor_venda, cv.nome comprador, cv.telefone tel_comprador, uv.email corretor_venda,
         cr.nome reservado, cr.telefone tel_reserva, ur.email corretor_reserva
-        FROM unidade u JOIN planta p ON p.id=u.planta_id LEFT JOIN venda v ON v.unidade_id=u.id LEFT JOIN cliente cv ON cv.id=v.cliente_id LEFT JOIN usuario uv ON uv.id=v.corretor_id
+        FROM unidade u JOIN torre t ON t.id=u.torre_id JOIN planta p ON p.id=u.planta_id LEFT JOIN venda v ON v.unidade_id=u.id LEFT JOIN cliente cv ON cv.id=v.cliente_id LEFT JOIN usuario uv ON uv.id=v.corretor_id
         LEFT JOIN reserva_unidade r ON r.unidade_id=u.id AND r.status='ativa' LEFT JOIN cliente cr ON cr.id=r.cliente_id LEFT JOIN usuario ur ON ur.id=r.corretor_id
-        WHERE u.empreendimento_id=? ORDER BY u.andar, u.coluna`, emp))
-      linhas.unidades.push([u.numero, u.andar, u.coluna, u.planta, u.vista, u.frente_mar ? 'Sim' : 'Não', fmtNum(u.preco), { disponivel: 'Disponível', reservado: 'Reservado', vendido: 'Vendido', bloqueado: 'Bloqueado' }[u.status],
+        WHERE u.empreendimento_id=? ORDER BY t.ordem, t.codigo, u.andar, u.coluna`, emp))
+      linhas.unidades.push([u.torre, u.numero, u.andar, u.coluna, u.planta, u.vista, u.frente_mar ? 'Sim' : 'Não', fmtNum(u.preco), { disponivel: 'Disponível', reservado: 'Reservado', vendido: 'Vendido', bloqueado: 'Bloqueado' }[u.status],
         u.bloqueio_motivo, u.vaga, u.comprador || u.reservado, u.tel_comprador || u.tel_reserva, u.corretor_venda || u.corretor_reserva, u.data_venda?.slice(0, 10), fmtNum(u.valor_venda)]);
     const rot = Object.fromEntries(Object.entries(ETAPA).map(([k, v]) => [v, k[0].toUpperCase() + k.slice(1)]));
     for (const c of db.all(`SELECT c.*, u.email FROM cliente c LEFT JOIN usuario u ON u.id=c.corretor_id WHERE c.empreendimento_id=? AND c.etapa IN ('novo','visita','proposta','perdido') ORDER BY c.nome`, emp))
@@ -111,14 +121,15 @@ export function gerarModelo(db, { emp = null, preenchido = false } = {}) {
     for (const l of db.all(`SELECT * FROM local_guarda WHERE empreendimento_id=? ORDER BY id`, emp)) linhas.locais.push([l.codigo, tl[l.tipo]]);
   } else {
     // Exemplos que mostram o formato esperado (o cliente apaga e preenche).
-    linhas.empreendimento.push(['Residencial Exemplo', 'Centro', 'lançamento', '2028-06', 10, 4, '']);
+    linhas.empreendimento.push(['Residencial Exemplo', 'Centro', 'lançamento', '2028-06', null, null, '']);
+    linhas.torres.push(['A', 'Torre A', 10, 4, 1], ['B', 'Torre B', 6, 4, 2]);
     linhas.corretores.push(['Nome do Corretor', 'corretor@imobiliaria.com.br', '#7c5cff']);
     linhas.plantas.push(['A', '3 quartos (1 suíte)', 3, 1, 2, 98, 1400, 'Estar 12,8; Jantar 10,4; Cozinha 10,2; Suíte 11,9; Quarto 2 9; Quarto 3 8,1']);
     linhas.plantas.push(['B', '2 quartos (1 suíte)', 2, 1, 1, 74, 1100, 'Estar/Jantar 18,4; Cozinha 8,1; Suíte 11,2; Quarto 2 8,6']);
     linhas.precos.push([new Date().toISOString().slice(0, 7), 12000, 150, 200]);
-    linhas.unidades.push(['101', 1, 1, 'A', 'Frente mar', 'Sim', '', 'Disponível']);
-    linhas.unidades.push(['102', 1, 2, 'B', 'Vista cidade', 'Não', 980000, 'Vendido', '', 'G1-01', 'Nome do Comprador', '(85) 99999-0000', 'corretor@imobiliaria.com.br', '2026-05-10', 950000]);
-    linhas.unidades.push(['103', 1, 3, 'B', 'Vista cidade', 'Não', '', 'Bloqueado', 'Permuta com o terreno']);
+    linhas.unidades.push(['A', '101', 1, 1, 'A', 'Frente mar', 'Sim', '', 'Disponível']);
+    linhas.unidades.push(['A', '102', 1, 2, 'B', 'Vista cidade', 'Não', 980000, 'Vendido', '', 'G1-01', 'Nome do Comprador', '(85) 99999-0000', 'corretor@imobiliaria.com.br', '2026-05-10', 950000]);
+    linhas.unidades.push(['B', '101', 1, 1, 'B', 'Vista cidade', 'Não', '', 'Bloqueado', 'Permuta com o terreno']);
     linhas.clientes.push(['Nome do Lead', '(85) 98888-0000', 'Instagram', 'Planta A', 'Novo contato', 'corretor@imobiliaria.com.br']);
     linhas.areas.push(['Salão de festas', '🎉', 60, 250]);
     linhas.locais.push(['A-01', 'Armário'], ['Sala', 'Sala']);
@@ -129,7 +140,8 @@ export function gerarModelo(db, { emp = null, preenchido = false } = {}) {
     ['Como preencher'],
     ['1. Preencha uma aba por assunto. Não mude os nomes das abas nem os títulos da primeira linha.'],
     ['2. Abas vazias são ignoradas. Para atualizar um empreendimento, importe só o que mudou.'],
-    ['3. Unidades, plantas, áreas e locais são identificados pelo código/número: se já existirem, são atualizados.'],
+    ['3. Torres, plantas, áreas e locais são identificados pelo código; unidades pela torre + número. Se já existirem, são atualizados.'],
+    ['   Com uma torre só, a coluna Torre das unidades pode ficar vazia. Com várias, o apto aparece como A-101, B-101…'],
     ['4. Clientes são identificados pelo telefone (ou pelo nome, se não houver telefone). Corretores, pelo e-mail.'],
     ['5. Datas no formato AAAA-MM-DD e meses no formato AAAA-MM. Números podem usar vírgula decimal.'],
     ['6. O sistema valida tudo antes de gravar e mostra os erros por aba e linha. Nada é gravado enquanto houver erro.'],
@@ -241,24 +253,56 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
         if (!e) erro('Empreendimento', 2, 'para criar um empreendimento, preencha a aba Empreendimento');
         else if (ok('Empreendimento', e.linha)) {
           const id = db.run(`INSERT INTO empreendimento (empresa_id,nome,bairro,situacao,entrega,andares,unidades_por_andar,sindico,criado_em) VALUES (?,?,?,?,?,?,?,?,?)`,
-            usuario.empresa_id, e.d.nome, e.d.bairro, e.d.situacao, e.d.entrega, e.d.andares, e.d.unidades_por_andar, e.d.sindico, agora).lastInsertRowid;
+            usuario.empresa_id, e.d.nome, e.d.bairro, e.d.situacao, e.d.entrega, e.d.andares || 1, e.d.unidades_por_andar || 1, e.d.sindico, agora).lastInsertRowid;
           rel.empreendimento_id = id; conta('Empreendimento', 'criados');
           auditar('empreendimento', id, 'importar_criar', e.d);
         }
       } else {
         rel.empreendimento_id = emp;
         if (e && ok('Empreendimento', e.linha)) {
-          const maxU = db.get(`SELECT MAX(andar) a, MAX(coluna) c FROM unidade WHERE empreendimento_id=?`, emp);
-          if (maxU.a > e.d.andares || maxU.c > e.d.unidades_por_andar) erro('Empreendimento', e.linha, `já existem unidades até o ${maxU.a}º andar / coluna ${maxU.c}`);
-          else {
-            db.run(`UPDATE empreendimento SET nome=?,bairro=?,situacao=?,entrega=?,andares=?,unidades_por_andar=?,sindico=? WHERE id=?`, e.d.nome, e.d.bairro, e.d.situacao, e.d.entrega, e.d.andares, e.d.unidades_por_andar, e.d.sindico, emp);
-            conta('Empreendimento', 'atualizados');
-          }
+          db.run(`UPDATE empreendimento SET nome=?,bairro=?,situacao=?,entrega=?,sindico=? WHERE id=?`, e.d.nome, e.d.bairro, e.d.situacao, e.d.entrega, e.d.sindico, emp);
+          conta('Empreendimento', 'atualizados');
         }
       }
       empreendimento = rel.empreendimento_id ? db.get(`SELECT * FROM empreendimento WHERE id=?`, rel.empreendimento_id) : null;
       if (!empreendimento) throw new Desfazer();
       const E = empreendimento.id;
+
+      // --- Torres (aba Torres; sem ela, Andares/Unidades por andar da aba Empreendimento valem para a torre única)
+      const ajustarTorre = (t, d, aba, linha) => {
+        const max = db.get(`SELECT MAX(andar) a, MAX(coluna) c FROM unidade WHERE torre_id=?`, t.id);
+        if (max.a > d.andares || max.c > d.unidades_por_andar) { erro(aba, linha, `a torre ${t.codigo} já tem unidades até o ${max.a}º andar / coluna ${max.c}`); return false; }
+        return true;
+      };
+      for (const { linha, d } of dados.torres) {
+        if (!ok('Torres', linha)) continue;
+        const codigo = String(d.codigo).trim().toUpperCase();
+        if (!CODIGO_TORRE.test(codigo)) { erro('Torres', linha, 'código: 1 a 4 letras ou números'); continue; }
+        if (d.andares < 1 || d.unidades_por_andar < 1) { erro('Torres', linha, 'andares e unidades por andar devem ser maiores que zero'); continue; }
+        const t = db.get(`SELECT * FROM torre WHERE empreendimento_id=? AND codigo=?`, E, codigo);
+        if (t) {
+          if (!ajustarTorre(t, d, 'Torres', linha)) continue;
+          db.run(`UPDATE torre SET nome=?, andares=?, unidades_por_andar=?, ordem=COALESCE(?,ordem) WHERE id=?`, d.nome, d.andares, d.unidades_por_andar, d.ordem, t.id);
+          conta('Torres', 'atualizados');
+        } else { criarTorre(db, E, { codigo, nome: d.nome, andares: d.andares, unidades_por_andar: d.unidades_por_andar, ordem: d.ordem ?? undefined }); conta('Torres', 'criados'); }
+      }
+      if (!dados.torres.length && e) {
+        const existentes = db.all(`SELECT * FROM torre WHERE empreendimento_id=?`, E);
+        const temDims = e.d.andares && e.d.unidades_por_andar;
+        if (!existentes.length) {
+          if (temDims) { criarTorre(db, E, { codigo: 'A', nome: 'Torre única', andares: e.d.andares, unidades_por_andar: e.d.unidades_por_andar }); conta('Torres', 'criados'); }
+          else erro('Empreendimento', e.linha, 'preencha a aba Torres (ou Andares e Unidades por andar, para torre única)');
+        } else if (temDims && existentes.length === 1) {
+          if (ajustarTorre(existentes[0], e.d, 'Empreendimento', e.linha)) {
+            db.run(`UPDATE torre SET andares=?, unidades_por_andar=? WHERE id=?`, e.d.andares, e.d.unidades_por_andar, existentes[0].id);
+            conta('Torres', 'atualizados');
+          }
+        } else if (temDims) aviso('Empreendimento', e.linha, 'andares e unidades por andar ignorados: o empreendimento tem várias torres (use a aba Torres)');
+      }
+      atualizarRotulos(db, E);
+      sincronizarResumo(db, E);
+      const torres = db.all(`SELECT * FROM torre WHERE empreendimento_id=?`, E);
+      if (!torres.length && dados.unidades.length) erro('Unidades', 1, 'o empreendimento não tem torres');
 
       // --- Corretores
       const corretorPorEmail = (email, aba, linha) => {
@@ -337,12 +381,16 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
       for (const { linha, d } of dados.unidades) {
         if (!ok('Unidades', linha)) continue;
         const A = 'Unidades';
-        if (vistos.has(d.numero)) { erro(A, linha, `apto ${d.numero} repetido na planilha`); continue; }
-        vistos.add(d.numero);
-        if (d.andar < 1 || d.andar > empreendimento.andares) { erro(A, linha, `andar fora do empreendimento (1 a ${empreendimento.andares})`); continue; }
-        if (d.coluna < 1 || d.coluna > empreendimento.unidades_por_andar) { erro(A, linha, `coluna fora do empreendimento (1 a ${empreendimento.unidades_por_andar})`); continue; }
-        if (posicoes.has(`${d.andar}:${d.coluna}`)) { erro(A, linha, `andar ${d.andar} / coluna ${d.coluna} usado por outra linha`); continue; }
-        posicoes.add(`${d.andar}:${d.coluna}`);
+        const torre = d.torre ? torres.find((t) => t.codigo === String(d.torre).trim().toUpperCase()) : torres.length === 1 ? torres[0] : null;
+        if (!torre) { erro(A, linha, d.torre ? `torre "${d.torre}" não existe (cadastre na aba Torres)` : 'informe a torre (o empreendimento tem mais de uma)'); continue; }
+        if (!/^[A-Za-z0-9]{1,8}$/.test(d.numero)) { erro(A, linha, 'número do apto: até 8 letras ou números'); continue; }
+        const nome = torres.length > 1 ? `${torre.codigo}-${d.numero}` : d.numero;
+        if (vistos.has(nome)) { erro(A, linha, `apto ${nome} repetido na planilha`); continue; }
+        vistos.add(nome);
+        if (d.andar < 1 || d.andar > torre.andares) { erro(A, linha, `andar fora da torre ${torre.codigo} (1 a ${torre.andares})`); continue; }
+        if (d.coluna < 1 || d.coluna > torre.unidades_por_andar) { erro(A, linha, `coluna fora da torre ${torre.codigo} (1 a ${torre.unidades_por_andar})`); continue; }
+        if (posicoes.has(`${torre.id}:${d.andar}:${d.coluna}`)) { erro(A, linha, `torre ${torre.codigo}, andar ${d.andar} / coluna ${d.coluna} usado por outra linha`); continue; }
+        posicoes.add(`${torre.id}:${d.andar}:${d.coluna}`);
         const planta = db.get(`SELECT * FROM planta WHERE empreendimento_id=? AND codigo=?`, E, d.planta);
         if (!planta) { erro(A, linha, `planta "${d.planta}" não existe (cadastre na aba Plantas)`); continue; }
         if (d.vaga && !/^G\d-\d\d$/.test(d.vaga)) { erro(A, linha, 'vaga no formato G1-01'); continue; }
@@ -354,10 +402,10 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
         let preco = d.preco;
         if (preco == null && tabela) preco = precoUnidade({ area: planta.area, andar: d.andar, frenteMar: d.frente_mar }, tabela);
         if (preco == null) aviso(A, linha, 'sem preço (sem tabela de preços ativa e sem preço informado): não poderá receber proposta');
-        const u = db.get(`SELECT * FROM unidade WHERE empreendimento_id=? AND numero=?`, E, d.numero);
+        const u = db.get(`SELECT * FROM unidade WHERE torre_id=? AND numero=?`, torre.id, d.numero);
         let id;
         if (u) {
-          if (u.status !== status && ['reservado', 'vendido'].includes(u.status)) { erro(A, linha, `apto ${d.numero} está ${u.status} no sistema; essa mudança deve ser feita pela ficha da unidade`); continue; }
+          if (u.status !== status && ['reservado', 'vendido'].includes(u.status)) { erro(A, linha, `apto ${nome} está ${u.status} no sistema; essa mudança deve ser feita pela ficha da unidade`); continue; }
           if (u.planta_id !== planta.id && u.status === 'vendido') { erro(A, linha, 'não é possível trocar a planta de uma unidade vendida'); continue; }
           const manterPreco = ['reservado', 'vendido'].includes(u.status);
           if (manterPreco && d.preco != null && d.preco !== u.preco) aviso(A, linha, 'preço de unidade reservada/vendida não é alterado pela importação');
@@ -369,8 +417,8 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
           if (u.status === status) continue;
         } else {
           try {
-            id = db.run(`INSERT INTO unidade (empreendimento_id,numero,andar,coluna,planta_id,vista,frente_mar,preco,vaga) VALUES (?,?,?,?,?,?,?,?,?)`,
-              E, d.numero, d.andar, d.coluna, planta.id, d.vista, d.frente_mar ?? 0, preco, d.vaga).lastInsertRowid;
+            id = db.run(`INSERT INTO unidade (empreendimento_id,torre_id,numero,rotulo,andar,coluna,planta_id,vista,frente_mar,preco,vaga) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+              E, torre.id, d.numero, nome, d.andar, d.coluna, planta.id, d.vista, d.frente_mar ?? 0, preco, d.vaga).lastInsertRowid;
           } catch (ex) { erro(A, linha, /UNIQUE/.test(ex.message) ? `andar ${d.andar} / coluna ${d.coluna} ocupado por outra unidade` : ex.message); continue; }
           conta(A, 'criados');
         }
@@ -382,7 +430,7 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
           if (!cli) continue;
           db.run(`INSERT INTO reserva_unidade (unidade_id,cliente_id,corretor_id,criado_em,expira_em) VALUES (?,?,?,?,?)`, id, cli, corretorId, agora, addHoras(agora, 168));
           db.run(`UPDATE unidade SET status='reservado', bloqueio_motivo=NULL WHERE id=?`, id);
-          aviso(A, linha, `reserva do apto ${d.numero} criada com validade de 7 dias`);
+          aviso(A, linha, `reserva do apto ${nome} criada com validade de 7 dias`);
         } else if (status === 'vendido') {
           const cli = clientePara(d.cliente, d.telefone, corretorId, 'comprador', id, linha);
           if (!cli) continue;
@@ -393,7 +441,7 @@ export function importar(db, buf, { modo, emp, usuario, agora, aplicar }) {
           db.run(`INSERT INTO pessoa (unidade_id,nome,papel,vinculo,telefone,desde) VALUES (?,?,?,?,?,?)`, id, d.cliente, 'Titular', 'proprietario', d.telefone, data.slice(0, 7));
           db.run(`INSERT INTO evento (unidade_id,tipo,descricao,data) VALUES (?,?,?,?)`, id, 'compra', 'Compra registrada na importação', data);
         }
-        auditar('unidade', id, 'importar', { numero: d.numero, status, preco });
+        auditar('unidade', id, 'importar', { numero: nome, status, preco });
       }
 
       // --- Clientes (leads)

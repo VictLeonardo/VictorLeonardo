@@ -327,3 +327,10 @@ code.senha-provisoria { font-size: 13px; padding: 2px 6px; }
 .bloco.estreito { max-width: 460px; }
 .chip .link { margin-left: 4px; font-size: 11px; color: inherit; }
 input[type=color] { padding: 2px; height: 36px; width: 70px; }
+
+/* ---------- torres ---------- */
+.grade-torre + .grade-torre { margin-top: 12px; }
+.grade-torre h4 { margin: 4px 0 6px; font-size: 13px; }
+.grade-torre h4 small { color: var(--txt2); font-weight: 400; }
+.legenda strong { margin-right: 4px; }
+.seletor-torre { margin-bottom: 8px; }

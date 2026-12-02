@@ -1,6 +1,7 @@
 // Dados de demonstração (fictícios). Datas relativas ao momento do seed, como na referência.
 import { hashSenha } from './auth.js';
 import { precoUnidade, codigoRetirada, addHoras, protocoloChamado, round2 } from './rules.js';
+import { criarTorre } from './torres.js';
 
 const H = 3600000, D = 24 * H;
 
@@ -52,6 +53,9 @@ export function seed(db, agora = new Date().toISOString()) {
     db.run(`INSERT INTO tabela_preco (empreendimento_id,competencia,base_m2,incremento_andar,agio_vista,ativa) VALUES (?,?,?,?,?,1)`, emp2, comp, 11500, 150, 0);
     const tab = { base_m2: 14169, incremento_andar: 169, agio_vista: 200 };
 
+    // Mirante: torre única (rótulos 101…804). Aurora: dois blocos (rótulos A-101…, B-101…).
+    const torreMirante = criarTorre(db, emp, { codigo: 'A', nome: 'Torre única', andares: 8, unidades_por_andar: 4 });
+    const blocos = [criarTorre(db, emp2, { codigo: 'A', nome: 'Bloco A', andares: 4, unidades_por_andar: 2 }), criarTorre(db, emp2, { codigo: 'B', nome: 'Bloco B', andares: 4, unidades_por_andar: 2 })];
     const unidades = {};
     for (let andar = 1; andar <= 8; andar++) for (let col = 1; col <= 4; col++) {
       const a = col <= 2;
@@ -59,14 +63,16 @@ export function seed(db, agora = new Date().toISOString()) {
       const area = a ? 98 : 74;
       const preco = precoUnidade({ area, andar, frenteMar: a }, tab);
       unidades[numero] = db.run(
-        `INSERT INTO unidade (empreendimento_id,numero,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?)`,
-        emp, numero, andar, col, a ? pA : pB, a ? 'Frente mar' : 'Vista cidade', a ? 1 : 0, preco,
+        `INSERT INTO unidade (empreendimento_id,torre_id,numero,rotulo,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        emp, torreMirante, numero, numero, andar, col, a ? pA : pB, a ? 'Frente mar' : 'Vista cidade', a ? 1 : 0, preco,
       ).lastInsertRowid;
     }
-    for (let andar = 1; andar <= 4; andar++) for (let col = 1; col <= 2; col++) {
-      db.run(`INSERT INTO unidade (empreendimento_id,numero,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?)`,
-        emp2, `${andar}0${col}`, andar, col, p2A, 'Vista cidade', 0, precoUnidade({ area: 68, andar, frenteMar: false }, tab2));
-    }
+    blocos.forEach((torre, b) => {
+      for (let andar = 1; andar <= 4; andar++) for (let col = 1; col <= 2; col++) {
+        db.run(`INSERT INTO unidade (empreendimento_id,torre_id,numero,rotulo,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          emp2, torre, `${andar}0${col}`, `${'AB'[b]}-${andar}0${col}`, andar, col, p2A, b ? 'Vista parque' : 'Vista cidade', b, precoUnidade({ area: 68, andar, frenteMar: !!b }, tab2));
+      }
+    });
 
     // --- Vendidos e habitados ---
     const vendidos = ['101', '102', '104', '202', '203', '204', '301', '303', '304', '401', '402', '501', '503', '602', '604', '702', '703'];

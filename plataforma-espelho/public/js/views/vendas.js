@@ -1,4 +1,4 @@
-import { h, fmt, chip, tag, modal, formulario, toast, vazio, whatsapp, baixar, STATUS } from '../ui.js';
+import { h, fmt, chip, tag, modal, formulario, toast, vazio, whatsapp, baixar, STATUS, gradeTorres } from '../ui.js';
 import { estado, get, post, patch, pode, simular } from '../api.js';
 import { Predio, FonteProcedural, CORES_STATUS } from '../predio.js';
 import { fichaMorador, painelCondominio } from './condominio.js';
@@ -22,19 +22,32 @@ export async function espelho(el, args, modoInicial) {
 
   async function carregar() {
     if (podeVendas) dados = await get('/api/espelho');
-    else { const c = await get('/api/condominio'); dados = { empreendimento: c.empreendimento, unidades: c.unidades, plantas: [] }; }
+    else { const c = await get('/api/condominio'); dados = { empreendimento: c.empreendimento, torres: c.torres, unidades: c.unidades, plantas: [] }; }
   }
   await carregar();
   const emp = dados.empreendimento;
 
+  // Uma sequência de imagens por torre (renders reais: uma pasta por torre). O prédio mostra uma torre por vez.
+  const fontes = new Map();
+  const fonteDe = (t) => {
+    const k = `${t.id}:${t.andares}x${t.unidades_por_andar}`;
+    if (!fontes.has(k)) fontes.set(k, new FonteProcedural({ andares: t.andares, colunas: t.unidades_por_andar }));
+    return fontes.get(k);
+  };
+  let torreAtual = dados.torres[0]?.id;
+  const torre = () => dados.torres.find((t) => t.id === torreAtual) || dados.torres[0];
   const palco = h('div', { class: 'palco' });
-  const fonte = new FonteProcedural({ andares: emp.andares, colunas: emp.unidades_por_andar });
-  const predio = new Predio(palco, { fonte, aoSelecionar: (u) => { location.hash = `#/${base}/${u.numero}`; } });
+  const predio = new Predio(palco, { fonte: fonteDe(torre()), aoSelecionar: (u) => { location.hash = `#/${base}/${u.numero}`; } });
+  const botoesTorre = h('div', { class: 'segmentado', role: 'tablist', 'aria-label': 'Torre' });
   const painel = h('aside', { class: 'painel-lateral', 'aria-live': 'polite' });
   const legenda = h('div', { class: 'legenda' });
 
   const botoesModo = h('div', { class: 'segmentado', role: 'tablist' });
   const subfiltros = h('div', { class: 'segmentado pequeno' });
+  function montarTorres() {
+    botoesTorre.replaceChildren(...(dados.torres.length > 1 ? dados.torres.map((t) => h('button', { class: t.id === torreAtual ? 'on' : '', role: 'tab', 'aria-selected': t.id === torreAtual, title: t.nome,
+      onclick: () => { if (selecionada && selecionada.torre_id !== t.id) location.hash = `#/${base}`; torreAtual = t.id; atualizar(); } }, t.nome)) : []));
+  }
   function montarModo() {
     botoesModo.replaceChildren(...[
       podeVendas ? h('button', { class: modo === 'vendas' ? 'on' : '', role: 'tab', 'aria-selected': modo === 'vendas', onclick: () => { modo = 'vendas'; sub = null; atualizar(); } }, '💎 Vendas') : null,
@@ -55,28 +68,34 @@ export async function espelho(el, args, modoInicial) {
     btn('↻', 'Girar automaticamente', (e) => e.currentTarget.classList.toggle('on', predio.alternarGiro())),
     btn('🎨', 'Mostrar/ocultar cores', () => predio.alternarCores()),
     btn('🌓', 'Dia/noite', () => predio.alternarPeriodo()),
-    btn('📷', 'Salvar imagem', () => predio.salvarImagem(`${emp.nome}.png`)),
+    btn('📷', 'Salvar imagem', () => predio.salvarImagem(`${emp.nome}${dados.torres.length > 1 ? ' - ' + torre().nome : ''}.png`)),
     btn('⌖', 'Centralizar', () => { predio.setZoom(1); predio.irPara(0); zoomTxt.textContent = '100%'; }),
     btn('⛶', 'Tela cheia', () => (document.fullscreenElement ? document.exitFullscreen() : visor.requestFullscreen())));
 
   const visor = h('div', { class: 'visor' },
-    h('div', { class: 'visor-topo' }, botoesModo, subfiltros, h('div', { class: 'espaco' }), selPlanta),
+    h('div', { class: 'visor-topo' }, botoesModo, subfiltros, botoesTorre, h('div', { class: 'espaco' }), selPlanta),
     palco, camera, ferramentas, legenda);
   el.replaceChildren(h('div', { class: 'espelho' }, visor, painel));
 
   function atualizar() {
+    const numero = args[0];
+    selecionada = numero ? dados.unidades.find((u) => u.numero === numero) : null;
+    if (selecionada) torreAtual = selecionada.torre_id;
+    if (!dados.torres.some((t) => t.id === torreAtual)) torreAtual = dados.torres[0]?.id;
     montarModo();
+    montarTorres();
     selPlanta.hidden = !podeVendas || modo !== 'vendas';
+    if (torre()) predio.setFonte(fonteDe(torre()));
     predio.setModo(modo, sub);
     predio.setFiltro((u) => !filtroPlanta || u.planta_codigo === filtroPlanta);
-    predio.setUnidades(dados.unidades);
-    const cont = (f) => dados.unidades.filter(f).length;
+    const daTorre = dados.unidades.filter((u) => u.torre_id === torreAtual);
+    predio.setUnidades(daTorre);
+    const cont = (f) => daTorre.filter(f).length;
     legenda.replaceChildren(...(modo === 'vendas'
       ? Object.entries(STATUS).map(([k, s]) => h('span', {}, h('i', { style: { background: `rgb(${CORES_STATUS[k]})` } }), `${s.rotulo} ${cont((u) => u.status === k)}`))
       : [['Com morador', (u) => u.habitada, '#ffd680'], ['Encomendas', (u) => u.encomendas, '#60a5fa', (u) => u.encomendas], ['Chamados', (u) => u.chamados, '#f97316', (u) => u.chamados], ['Em atraso', (u) => u.atraso, '#ef4444']]
-        .map(([t, f, c, soma]) => h('span', {}, h('i', { style: { background: c } }), `${t} ${soma ? dados.unidades.reduce((s, u) => s + (soma(u) || 0), 0) : cont(f)}`))));
-    const numero = args[0];
-    selecionada = numero ? dados.unidades.find((u) => u.numero === numero) : null;
+        .map(([t, f, c, soma]) => h('span', {}, h('i', { style: { background: c } }), `${t} ${soma ? daTorre.reduce((s, u) => s + (soma(u) || 0), 0) : cont(f)}`))));
+    if (dados.torres.length > 1) legenda.prepend(h('strong', {}, torre().nome));
     predio.setSelecionada(selecionada?.id ?? null);
     if (selecionada) predio.mostrarUnidade(selecionada);
     renderPainel();
@@ -110,10 +129,8 @@ function painelEmpreendimento(d, base) {
   const vgv = us.reduce((s, u) => s + (u.preco || 0), 0);
   const vendido = us.filter((u) => u.status === 'vendido').reduce((s, u) => s + (u.preco || 0), 0);
   const habitadas = us.filter((u) => u.habitada).length;
-  const andares = [...new Set(us.map((u) => u.andar))].sort((a, b) => b - a);
-  const colunas = [...new Set(us.map((u) => u.coluna))].sort();
   return h('div', {},
-    h('h2', {}, emp.nome), h('p', { class: 'sub' }, `${emp.bairro} · ${emp.situacao}${emp.entrega ? ' · entrega ' + fmt.mes(emp.entrega) : ''}`),
+    h('h2', {}, emp.nome), h('p', { class: 'sub' }, [emp.bairro, emp.situacao, emp.entrega && 'entrega ' + fmt.mes(emp.entrega), d.torres.length > 1 && `${d.torres.length} torres`].filter(Boolean).join(' · ')),
     h('div', { class: 'cartoes dois' },
       cartao('Famílias morando', `${habitadas} de ${us.length}`),
       cartao('VGV', fmt.mi(vgv)),
@@ -122,19 +139,15 @@ function painelEmpreendimento(d, base) {
     h('div', { class: 'barra-progresso', role: 'img', 'aria-label': 'Distribuição por status' },
       Object.keys(STATUS).map((k) => h('span', { class: `seg ${STATUS[k].cls}`, style: { width: `${(cont(k) / us.length) * 100}%` }, title: `${STATUS[k].rotulo}: ${cont(k)}` }))),
     h('h3', {}, 'Espelho de vendas'),
-    h('div', { class: 'grade-espelho', style: { gridTemplateColumns: `auto repeat(${colunas.length}, 1fr)` } },
-      andares.flatMap((a) => [h('span', { class: 'andar' }, `${a}º`), ...colunas.map((c) => {
-        const u = us.find((x) => x.andar === a && x.coluna === c);
-        return u ? h('a', { href: `#/${base}/${u.numero}`, class: `celula ${STATUS[u.status].cls}`, title: `Apto ${u.numero} · ${STATUS[u.status].rotulo}` }, u.numero, h('small', {}, STATUS[u.status].simbolo)) : h('span');
-      })])),
+    gradeTorres(d.torres, us, (u, texto) => h('a', { href: `#/${base}/${u.numero}`, class: `celula ${STATUS[u.status].cls}`, title: `Apto ${u.numero} · ${STATUS[u.status].rotulo}` }, texto, h('small', {}, STATUS[u.status].simbolo))),
     h('div', { class: 'acoes' },
       h('a', { class: 'botao', href: '#/unidades' }, '☰ Tabela de unidades'),
       h('button', { onclick: () => exportarEspelho(d) }, '⬇ Exportar espelho')));
 }
 
 function exportarEspelho(d) {
-  const linhas = [['Apto', 'Andar', 'Planta', 'Área', 'Vista', 'Preço', 'R$/m²', 'Status', 'Cliente/Morador'].join(';'),
-    ...d.unidades.map((u) => [u.numero, u.andar, u.planta_codigo, u.area, u.vista, u.preco, u.preco_m2, STATUS[u.status].rotulo, u.morador || u.reservado_para || ''].join(';'))];
+  const linhas = [['Apto', 'Torre', 'Andar', 'Planta', 'Área', 'Vista', 'Preço', 'R$/m²', 'Status', 'Cliente/Morador'].join(';'),
+    ...d.unidades.map((u) => [u.numero, u.torre_nome, u.andar, u.planta_codigo, u.area, u.vista, u.preco, u.preco_m2, STATUS[u.status].rotulo, u.morador || u.reservado_para || ''].join(';'))];
   baixar(`espelho-${d.empreendimento.nome}-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + linhas.join('\n'), 'text/csv');
 }
 
@@ -146,7 +159,7 @@ export function fichaUnidade(f, { base, recarregar }) {
   const cab = h('div', { class: 'ficha-cab' },
     h('a', { href: `#/${base}`, class: 'voltar' }, '← Empreendimento'),
     h('h2', {}, `Apto ${u.numero} `, chip(u.status)),
-    h('p', { class: 'sub' }, `Planta ${p.codigo} · ${p.nome} · ${p.area} m² · ${u.andar}º andar · ${u.vista}`));
+    h('p', { class: 'sub' }, `${u.numero !== u.numero_torre ? u.torre_nome + ' · ' : ''}Planta ${p.codigo} · ${p.nome} · ${p.area} m² · ${u.andar}º andar · ${u.vista}`));
 
   if (u.status === 'vendido' && f.pessoas && pode('condominio.ver')) return h('div', {}, cab, fichaMorador(f, recarregar));
 
@@ -317,17 +330,19 @@ export async function geral(el) {
 // ===================================================================== Unidades
 export async function unidades(el) {
   const us = await get('/api/unidades');
-  let filtro = 'todas', planta = '', busca = '';
+  let filtro = 'todas', planta = '', busca = '', torre = '';
   const corpo = h('tbody');
   const chips = h('div', { class: 'chips' });
   const plantas = [...new Set(us.map((u) => u.planta_codigo))];
+  const torres = [...new Map(us.map((u) => [u.torre_id, u.torre_nome])).entries()];
+  const varias = torres.length > 1;
   function render() {
     chips.replaceChildren(...[['todas', 'Todas', us.length], ...Object.entries(STATUS).map(([k, s]) => [k, s.rotulo, us.filter((u) => u.status === k).length])]
       .map(([k, t, n]) => h('button', { class: `chip-btn ${filtro === k ? 'on' : ''}`, onclick: () => { filtro = k; render(); } }, `${t} ${n}`)));
     const b = busca.toLowerCase();
-    const lista = us.filter((u) => (filtro === 'todas' || u.status === filtro) && (!planta || u.planta_codigo === planta) && (!b || u.numero.includes(b) || (u.morador || u.reservado_para || '').toLowerCase().includes(b)));
+    const lista = us.filter((u) => (filtro === 'todas' || u.status === filtro) && (!planta || u.planta_codigo === planta) && (!torre || String(u.torre_id) === torre) && (!b || u.numero.toLowerCase().includes(b) || u.numero.includes(b) || (u.morador || u.reservado_para || '').toLowerCase().includes(b)));
     corpo.replaceChildren(...(lista.length ? lista.map((u) => h('tr', {},
-      h('td', {}, h('strong', {}, u.numero)), h('td', {}, `${u.andar}º`), h('td', {}, u.planta_codigo), h('td', { class: 'num' }, `${u.area} m²`), h('td', {}, u.vista),
+      h('td', {}, h('strong', {}, u.numero)), varias ? h('td', {}, u.torre_nome) : null, h('td', {}, `${u.andar}º`), h('td', {}, u.planta_codigo), h('td', { class: 'num' }, `${u.area} m²`), h('td', {}, u.vista),
       h('td', { class: 'num' }, fmt.brl0(u.preco)), h('td', { class: 'num' }, fmt.brl0(u.preco_m2)), h('td', {}, chip(u.status)),
       h('td', {}, u.morador || u.reservado_para || (u.bloqueio_motivo ? `(${u.bloqueio_motivo})` : '—')),
       h('td', {}, h('a', { href: `#/espelho/${u.numero}` }, 'Ver no 3D →')))) : [h('tr', {}, h('td', { colspan: 10 }, vazio('Nenhuma unidade.')))]));
@@ -335,10 +350,11 @@ export async function unidades(el) {
   el.replaceChildren(h('div', { class: 'pagina' },
     h('div', { class: 'pagina-cab' }, h('h1', {}, 'Unidades')),
     h('div', { class: 'filtros' }, chips,
+      varias ? h('select', { 'aria-label': 'Torre', onchange: (e) => { torre = e.target.value; render(); } }, h('option', { value: '' }, 'Todas as torres'), torres.map(([id, nome]) => h('option', { value: id }, nome))) : null,
       h('select', { 'aria-label': 'Planta', onchange: (e) => { planta = e.target.value; render(); } }, h('option', { value: '' }, 'Todas as plantas'), plantas.map((p) => h('option', { value: p }, `Planta ${p}`))),
       h('input', { type: 'search', placeholder: 'Buscar apto, morador…', 'aria-label': 'Buscar', oninput: (e) => { busca = e.target.value; render(); } })),
     h('div', { class: 'rolagem' }, h('table', { class: 'tabela' },
-      h('thead', {}, h('tr', {}, ['Apto', 'Andar', 'Planta', 'Área', 'Vista', 'Preço', 'R$/m²', 'Status', 'Cliente/Morador', ''].map((t) => h('th', {}, t)))), corpo))));
+      h('thead', {}, h('tr', {}, ['Apto', varias && 'Torre', 'Andar', 'Planta', 'Área', 'Vista', 'Preço', 'R$/m²', 'Status', 'Cliente/Morador', ''].filter(Boolean).map((t) => h('th', {}, t)))), corpo))));
   render();
   return { aoMudar: (m) => m.tipo === 'unidade' && unidades(el) };
 }

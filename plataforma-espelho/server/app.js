@@ -3,6 +3,7 @@ import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router, lerJson, enviar, exigir } from './http.js';
 import { registrarCadastros } from './cadastros.js';
+import { torresDo } from './torres.js';
 import { conferirSenha, novoToken, SESSAO_HORAS, pode, PERMISSOES } from './auth.js';
 import {
   RegraErro, simularProposta, precisaAprovacao, ALCADA_DESCONTO, valorAtualizado, diasEntre, conversao, inadimplencia,
@@ -90,7 +91,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   r.get('/api/me', { semEmp: true }, (c) => {
     const emps = db.all(`SELECT id,nome,bairro,situacao FROM empreendimento WHERE empresa_id=? ORDER BY id`, c.user.empresa_id);
     let unidade = null;
-    if (c.user.papel === 'morador') unidade = db.get(`SELECT u.id,u.numero,u.empreendimento_id FROM pessoa p JOIN unidade u ON u.id=p.unidade_id WHERE p.id=?`, c.user.pessoa_id);
+    if (c.user.papel === 'morador') unidade = db.get(`SELECT u.id,u.rotulo numero,u.empreendimento_id FROM pessoa p JOIN unidade u ON u.id=p.unidade_id WHERE p.id=?`, c.user.pessoa_id);
     const { token, ...u } = c.user;
     return { usuario: u, permissoes: PERMISSOES[u.papel], empreendimentos: unidade ? emps.filter((e) => e.id === unidade.empreendimento_id) : emps, unidade, alcada_desconto: ALCADA_DESCONTO[u.papel] ?? 0 };
   });
@@ -111,14 +112,15 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   function listarUnidades(emp) {
     const s = selosCondominio(emp);
     return db.all(`
-      SELECT u.*, p.codigo planta_codigo, p.nome planta_nome, p.area, p.quartos, p.suites, p.vagas,
+      SELECT u.*, t.codigo torre_codigo, t.nome torre_nome, t.ordem torre_ordem, p.codigo planta_codigo, p.nome planta_nome, p.area, p.quartos, p.suites, p.vagas,
         (SELECT c.nome FROM reserva_unidade r JOIN cliente c ON c.id=r.cliente_id WHERE r.unidade_id=u.id AND r.status='ativa') reservado_para,
         (SELECT r.expira_em FROM reserva_unidade r WHERE r.unidade_id=u.id AND r.status='ativa') reserva_expira,
         (SELECT nome FROM pessoa WHERE unidade_id=u.id AND papel='Titular' LIMIT 1) morador,
         (SELECT vinculo FROM pessoa WHERE unidade_id=u.id AND papel='Titular' LIMIT 1) vinculo,
         (SELECT COUNT(*) FROM pessoa WHERE unidade_id=u.id) n_pessoas
-      FROM unidade u JOIN planta p ON p.id=u.planta_id WHERE u.empreendimento_id=? ORDER BY u.andar DESC, u.coluna`, emp)
-      .map((u) => ({ ...u, habitada: u.status === 'vendido' && u.n_pessoas > 0, preco_m2: u.preco ? Math.round(u.preco / u.area) : null,
+      FROM unidade u JOIN planta p ON p.id=u.planta_id JOIN torre t ON t.id=u.torre_id WHERE u.empreendimento_id=? ORDER BY t.ordem, t.codigo, u.andar DESC, u.coluna`, emp)
+      // "numero" é o rótulo (único no empreendimento, ex.: A-101); o número dentro da torre vai em "numero_torre".
+      .map((u) => ({ ...u, numero_torre: u.numero, numero: u.rotulo, habitada: u.status === 'vendido' && u.n_pessoas > 0, preco_m2: u.preco ? Math.round(u.preco / u.area) : null,
         encomendas: s.enc[u.id] || 0, chamados: s.ch[u.id] || 0, atraso: s.atr[u.id] || 0 }));
   }
 
@@ -127,7 +129,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const unidades = listarUnidades(c.emp);
     const plantas = db.all(`SELECT * FROM planta WHERE empreendimento_id=?`, c.emp).map((p) => ({ ...p, ambientes: JSON.parse(p.ambientes_json) }));
     const tabela = db.get(`SELECT * FROM tabela_preco WHERE empreendimento_id=? AND ativa=1`, c.emp);
-    return { empreendimento: emp, plantas, unidades, tabela };
+    return { empreendimento: emp, torres: torresDo(db, c.emp), plantas, unidades, tabela };
   });
 
   r.get('/api/unidades', { perm: 'vendas.ver' }, (c) => listarUnidades(c.emp));
@@ -169,7 +171,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   /** RF-15/16: reserva transacional. A unidade precisa estar disponível; o índice único impede duas reservas ativas. */
   function reservar(c, unidadeId, b, horas, propostaId) {
     const u = unidadeDoEmp(c, unidadeId);
-    if (u.status !== 'disponivel') throw new RegraErro(`Apto ${u.numero} não está disponível (status: ${u.status}).`, 409);
+    if (u.status !== 'disponivel') throw new RegraErro(`Apto ${u.rotulo} não está disponível (status: ${u.status}).`, 409);
     const planta = db.get(`SELECT codigo FROM planta WHERE id=?`, u.planta_id);
     const cli = resolverCliente(c, b, `Planta ${planta.codigo}`);
     if (cli.etapa === 'reserva' && cli.unidade_id && cli.unidade_id !== u.id) throw new RegraErro(`${cli.nome} já tem reserva em outra unidade.`, 409);
@@ -180,13 +182,13 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
       id = db.run(`INSERT INTO reserva_unidade (unidade_id,cliente_id,corretor_id,proposta_id,criado_em,expira_em) VALUES (?,?,?,?,?,?)`,
         u.id, cli.id, corretor, propostaId, agora(), addHoras(agora(), horas)).lastInsertRowid;
     } catch (e) {
-      if (/UNIQUE/.test(e.message)) throw new RegraErro(`Apto ${u.numero} acabou de ser reservado por outra pessoa.`, 409);
+      if (/UNIQUE/.test(e.message)) throw new RegraErro(`Apto ${u.rotulo} acabou de ser reservado por outra pessoa.`, 409);
       throw e;
     }
     const upd = db.run(`UPDATE unidade SET status='reservado' WHERE id=? AND status='disponivel'`, u.id);
-    if (upd.changes !== 1) throw new RegraErro(`Apto ${u.numero} mudou de status. Tente de novo.`, 409);
+    if (upd.changes !== 1) throw new RegraErro(`Apto ${u.rotulo} mudou de status. Tente de novo.`, 409);
     db.run(`UPDATE cliente SET etapa='reserva', unidade_id=?, corretor_id=COALESCE(corretor_id,?), movido_em=? WHERE id=?`, u.id, corretor, agora(), cli.id);
-    interacao(c, cli.id, 'etapa', `Reserva do Apto ${u.numero} por ${horas} h`);
+    interacao(c, cli.id, 'etapa', `Reserva do Apto ${u.rotulo} por ${horas} h`);
     auditar(c, 'unidade', u.id, 'reservar', { status: u.status }, { status: 'reservado', cliente_id: cli.id, reserva_id: id, horas });
     publicar(c.emp, 'unidade', { unidade_id: u.id });
     return { reserva_id: id, cliente_id: cli.id };
@@ -233,7 +235,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     db.run(`UPDATE cliente SET etapa='comprador', movido_em=? WHERE id=?`, agora(), cli.id);
     db.run(`INSERT INTO pessoa (unidade_id,nome,papel,vinculo,telefone,desde) VALUES (?,?,?,?,?,?)`, u.id, cli.nome, 'Titular', 'proprietario', cli.telefone, agora().slice(0, 7));
     evento(u.id, 'compra', `Comprou com ${nomeUsuario(rv.corretor_id) || 'a incorporadora'}`);
-    interacao(c, cli.id, 'etapa', `Venda fechada do Apto ${u.numero}`);
+    interacao(c, cli.id, 'etapa', `Venda fechada do Apto ${u.rotulo}`);
     auditar(c, 'unidade', u.id, 'vender', { status: 'reservado' }, { status: 'vendido', cliente_id: cli.id, valor });
     publicar(c.emp, 'unidade', { unidade_id: u.id });
     return { ok: true, valor };
@@ -284,16 +286,16 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   // ---------- CRM ----------
   r.get('/api/clientes', { perm: 'vendas.ver' }, (c) => {
     const filtroCorretor = c.user.papel === 'corretor' ? ` AND c.corretor_id=${c.user.id}` : '';
-    return db.all(`SELECT c.*, u.numero unidade_numero, us.nome corretor, us.cor corretor_cor FROM cliente c LEFT JOIN unidade u ON u.id=c.unidade_id LEFT JOIN usuario us ON us.id=c.corretor_id
+    return db.all(`SELECT c.*, u.rotulo unidade_numero, us.nome corretor, us.cor corretor_cor FROM cliente c LEFT JOIN unidade u ON u.id=c.unidade_id LEFT JOIN usuario us ON us.id=c.corretor_id
       WHERE c.empreendimento_id=?${filtroCorretor} ORDER BY c.movido_em DESC`, c.emp);
   });
 
   r.get('/api/clientes/:id', { perm: 'vendas.ver' }, (c) => {
     const cli = doEmp(c, 'cliente', c.params.id);
     return {
-      cliente: { ...cli, corretor: nomeUsuario(cli.corretor_id), unidade_numero: cli.unidade_id ? db.get(`SELECT numero FROM unidade WHERE id=?`, cli.unidade_id).numero : null },
+      cliente: { ...cli, corretor: nomeUsuario(cli.corretor_id), unidade_numero: cli.unidade_id ? db.get(`SELECT rotulo numero FROM unidade WHERE id=?`, cli.unidade_id).numero : null },
       interacoes: db.all(`SELECT i.*, u.nome usuario FROM interacao i LEFT JOIN usuario u ON u.id=i.usuario_id WHERE cliente_id=? ORDER BY em DESC`, cli.id),
-      propostas: db.all(`SELECT p.*, u.numero unidade_numero FROM proposta p JOIN unidade u ON u.id=p.unidade_id WHERE cliente_id=? ORDER BY p.id DESC`, cli.id),
+      propostas: db.all(`SELECT p.*, u.rotulo unidade_numero FROM proposta p JOIN unidade u ON u.id=p.unidade_id WHERE cliente_id=? ORDER BY p.id DESC`, cli.id),
     };
   });
 
@@ -358,14 +360,14 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const b = c.body;
     exigir(b, 'unidade_id');
     const u = unidadeDoEmp(c, b.unidade_id);
-    if (u.status !== 'disponivel' && u.status !== 'reservado') throw new RegraErro(`Apto ${u.numero} não está à venda.`, 409);
+    if (u.status !== 'disponivel' && u.status !== 'reservado') throw new RegraErro(`Apto ${u.rotulo} não está à venda.`, 409);
     const forma = b.forma_saldo === 'direto' ? 'direto' : 'financiamento';
     const sim = simularProposta({ valorTabela: u.preco, descontoPct: Number(b.desconto_pct || 0), entradaPct: Number(b.entrada_pct ?? 20), parcelas: Number(b.parcelas || 36) });
     const planta = db.get(`SELECT codigo FROM planta WHERE id=?`, u.planta_id);
     const cli = resolverCliente(c, b, `Planta ${planta.codigo}`);
     if (u.status === 'reservado') {
       const rv = db.get(`SELECT cliente_id FROM reserva_unidade WHERE unidade_id=? AND status='ativa'`, u.id);
-      if (rv.cliente_id !== cli.id) throw new RegraErro(`Apto ${u.numero} está reservado para outro cliente.`, 409);
+      if (rv.cliente_id !== cli.id) throw new RegraErro(`Apto ${u.rotulo} está reservado para outro cliente.`, 409);
     }
     const aprov = precisaAprovacao(c.user.papel, sim.descontoPct);
     const ultimo = db.get(`SELECT MAX(CAST(SUBSTR(numero,4) AS INTEGER)) n FROM proposta`).n || 26100;
@@ -374,7 +376,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
       c.emp, numero, cli.id, u.id, b.corretor_id ? corretorDe(c, b) : (cli.corretor_id || corretorDe(c, b)), u.preco, sim.descontoPct, sim.valorFinal, sim.entradaPct, sim.parcelas, forma,
       aprov ? 'aguardando_aprovacao' : 'enviada', addHoras(agora(), 24 * VALIDADE_PROPOSTA_DIAS), agora()).lastInsertRowid;
     if (['novo', 'visita'].includes(cli.etapa)) db.run(`UPDATE cliente SET etapa='proposta', movido_em=? WHERE id=?`, agora(), cli.id);
-    interacao(c, cli.id, 'proposta', `Proposta ${numero} · Apto ${u.numero} · ${sim.descontoPct}% de desconto${aprov ? ' (aguarda aprovação)' : ''}`);
+    interacao(c, cli.id, 'proposta', `Proposta ${numero} · Apto ${u.rotulo} · ${sim.descontoPct}% de desconto${aprov ? ' (aguarda aprovação)' : ''}`);
     auditar(c, 'proposta', id, 'criar', null, { numero, ...sim });
     publicar(c.emp, 'proposta', { id });
     return { id, numero, status: aprov ? 'aguardando_aprovacao' : 'enviada' };
@@ -382,7 +384,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
 
   r.get('/api/propostas', { perm: 'vendas.ver' }, (c) => {
     const f = c.user.papel === 'corretor' ? ` AND p.corretor_id=${c.user.id}` : '';
-    return db.all(`SELECT p.*, c.nome cliente, u.numero unidade_numero, us.nome corretor FROM proposta p JOIN cliente c ON c.id=p.cliente_id JOIN unidade u ON u.id=p.unidade_id LEFT JOIN usuario us ON us.id=p.corretor_id
+    return db.all(`SELECT p.*, c.nome cliente, u.rotulo unidade_numero, us.nome corretor FROM proposta p JOIN cliente c ON c.id=p.cliente_id JOIN unidade u ON u.id=p.unidade_id LEFT JOIN usuario us ON us.id=p.corretor_id
       WHERE p.empreendimento_id=?${f} ORDER BY p.id DESC`, c.emp);
   });
 
@@ -411,7 +413,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const u = db.get(`SELECT * FROM unidade WHERE id=?`, p.unidade_id);
     if (u.status === 'reservado') {
       const rv = db.get(`SELECT * FROM reserva_unidade WHERE unidade_id=? AND status='ativa'`, u.id);
-      if (rv.cliente_id !== p.cliente_id) throw new RegraErro(`Apto ${u.numero} está reservado para outro cliente.`, 409);
+      if (rv.cliente_id !== p.cliente_id) throw new RegraErro(`Apto ${u.rotulo} está reservado para outro cliente.`, 409);
       db.run(`UPDATE reserva_unidade SET proposta_id=? WHERE id=?`, p.id, rv.id);
     } else {
       reservar(c, u.id, { cliente_id: p.cliente_id, corretor_id: p.corretor_id }, 72, p.id);
@@ -494,10 +496,11 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   r.get('/api/condominio', { perm: 'condominio.ver' }, (c) => {
     const unidades = listarUnidades(c.emp);
     const habitadas = unidades.filter((u) => u.habitada);
-    const chamados = db.all(`SELECT ch.*, u.numero FROM chamado ch LEFT JOIN unidade u ON u.id=ch.unidade_id WHERE ch.empreendimento_id=? AND ch.status<>'concluido' ORDER BY aberto_em`, c.emp).map(comSla);
+    const chamados = db.all(`SELECT ch.*, u.rotulo numero FROM chamado ch LEFT JOIN unidade u ON u.id=ch.unidade_id WHERE ch.empreendimento_id=? AND ch.status<>'concluido' ORDER BY aberto_em`, c.emp).map(comSla);
     const emAtraso = habitadas.filter((u) => u.atraso > 0);
     return {
       empreendimento: db.get(`SELECT * FROM empreendimento WHERE id=?`, c.emp),
+      torres: torresDo(db, c.emp),
       habitadas: habitadas.length, pessoas: habitadas.reduce((s, u) => s + u.n_pessoas, 0),
       volumes: unidades.reduce((s, u) => s + u.encomendas, 0),
       chamados_ativos: chamados.length, chamados_fora_prazo: chamados.filter((x) => x.fora_prazo).length,
@@ -510,7 +513,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
 
   // Portaria
   r.get('/api/encomendas', { perm: 'portaria' }, (c) => {
-    const lista = db.all(`SELECT e.*, l.codigo local, l.tipo local_tipo, u.numero, p.nome destinatario, pe.nome retirado_por FROM encomenda e
+    const lista = db.all(`SELECT e.*, l.codigo local, l.tipo local_tipo, u.rotulo numero, p.nome destinatario, pe.nome retirado_por FROM encomenda e
       JOIN local_guarda l ON l.id=e.local_id JOIN unidade u ON u.id=e.unidade_id LEFT JOIN pessoa p ON p.id=e.pessoa_id LEFT JOIN pessoa pe ON pe.id=e.entregue_a
       WHERE e.empreendimento_id=? AND (e.entregue_em IS NULL OR e.entregue_em > ?) ORDER BY e.chegada DESC`, c.emp, addHoras(agora(), -24 * 7));
     const aguardando = lista.filter((e) => !e.entregue_em).map((e) => ({ ...e, parada: (new Date(agora()) - new Date(e.chegada)) > ENCOMENDA_PARADA_DIAS * 86400000 }));
@@ -540,7 +543,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const codigo = `ENC-${seq}`;
     const id = db.run(`INSERT INTO encomenda (empreendimento_id,codigo,unidade_id,pessoa_id,loja,tipo,rastreio,local_id,chegada,recebido_por,codigo_retirada,aviso) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       c.emp, codigo, u.id, b.pessoa_id || null, b.loja || null, b.tipo || null, b.rastreio || null, local.id, agora(), c.user.id, codigoRetirada(), b.avisar ? 'nao_visto' : 'nao_avisado').lastInsertRowid;
-    auditar(c, 'encomenda', id, 'registrar', null, { codigo, unidade: u.numero, local: local.codigo });
+    auditar(c, 'encomenda', id, 'registrar', null, { codigo, unidade: u.rotulo, local: local.codigo });
     publicar(c.emp, 'encomenda', { unidade_id: u.id });
     return { id, codigo };
   }));
@@ -552,14 +555,14 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   });
   r.post('/api/encomendas/avisar-lote', { perm: 'portaria' }, (c) => {
     const n = db.run(`UPDATE encomenda SET aviso='nao_visto' WHERE empreendimento_id=? AND entregue_em IS NULL AND aviso='nao_avisado'`, c.emp).changes;
-    const pend = db.all(`SELECT e.*, u.numero FROM encomenda e JOIN unidade u ON u.id=e.unidade_id WHERE e.empreendimento_id=? AND e.entregue_em IS NULL AND e.aviso<>'visto'`, c.emp);
+    const pend = db.all(`SELECT e.*, u.rotulo numero FROM encomenda e JOIN unidade u ON u.id=e.unidade_id WHERE e.empreendimento_id=? AND e.entregue_em IS NULL AND e.aviso<>'visto'`, c.emp);
     publicar(c.emp, 'encomenda', {});
     return { avisados: n, pendentes: pend.length };
   });
   const mensagemEncomenda = (e) => {
-    const u = db.get(`SELECT numero FROM unidade WHERE id=?`, e.unidade_id);
+    const u = db.get(`SELECT rotulo numero FROM unidade WHERE id=?`, e.unidade_id);
     const l = db.get(`SELECT codigo FROM local_guarda WHERE id=?`, e.local_id);
-    return `Olá! Chegou uma encomenda ${e.loja ? 'da ' + e.loja + ' ' : ''}para o Apto ${u.numero} (${e.codigo}). Local: ${l.codigo}. Código de retirada: ${e.codigo_retirada}.`;
+    return `Olá! Chegou uma encomenda ${e.loja ? 'da ' + e.loja + ' ' : ''}para o Apto ${u.rotulo} (${e.codigo}). Local: ${l.codigo}. Código de retirada: ${e.codigo_retirada}.`;
   };
 
   /** RF-29: entrega com código; sem código só com justificativa registrada. Só pessoas autorizadas retiram. */
@@ -581,7 +584,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   }));
 
   // Chamados
-  r.get('/api/chamados', { perm: 'chamados' }, (c) => db.all(`SELECT ch.*, u.numero, (SELECT nome FROM pessoa WHERE unidade_id=ch.unidade_id AND papel='Titular' LIMIT 1) morador
+  r.get('/api/chamados', { perm: 'chamados' }, (c) => db.all(`SELECT ch.*, u.rotulo numero, (SELECT nome FROM pessoa WHERE unidade_id=ch.unidade_id AND papel='Titular' LIMIT 1) morador
       FROM chamado ch LEFT JOIN unidade u ON u.id=ch.unidade_id WHERE ch.empreendimento_id=? ORDER BY ch.aberto_em DESC`, c.emp).map(comSla));
 
   r.post('/api/chamados', { perm: ['chamados', 'app'] }, (c) => db.tx(() => {
@@ -626,7 +629,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
   function financeiro(c) {
     const comps = db.all(`SELECT DISTINCT c.competencia FROM conta c JOIN unidade u ON u.id=c.unidade_id WHERE u.empreendimento_id=? ORDER BY 1 DESC`, c.emp).map((x) => x.competencia);
     const comp = c.query.competencia || comps[0];
-    const contas = db.all(`SELECT c.*, u.numero, (SELECT nome FROM pessoa WHERE unidade_id=u.id AND papel='Titular' LIMIT 1) morador FROM conta c JOIN unidade u ON u.id=c.unidade_id WHERE u.empreendimento_id=? AND c.competencia=? ORDER BY u.andar, u.coluna`, c.emp, comp).map(comAtualizacao);
+    const contas = db.all(`SELECT c.*, u.rotulo numero, (SELECT nome FROM pessoa WHERE unidade_id=u.id AND papel='Titular' LIMIT 1) morador FROM conta c JOIN unidade u ON u.id=c.unidade_id WHERE u.empreendimento_id=? AND c.competencia=? ORDER BY u.andar, u.coluna`, c.emp, comp).map(comAtualizacao);
     const linhas = {};
     for (const ct of contas) {
       const l = (linhas[ct.unidade_id] ||= { unidade_id: ct.unidade_id, numero: ct.numero, morador: ct.morador, contas: {}, dias_atraso: 0 });
@@ -641,7 +644,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
       competencias: comps, competencia: comp, linhas: Object.values(linhas),
       emitido: round2(contas.reduce((s, x) => s + x.valor, 0)), recebido: round2(contas.filter((x) => x.pago_em).reduce((s, x) => s + x.valor, 0)),
       em_atraso: round2(todas.reduce((s, x) => s + x.valor_atualizado, 0)), inadimplencia: inadimplencia(unidAtraso.size, habitadas),
-      contas_atrasadas: todas.map((x) => ({ ...x, numero: db.get(`SELECT numero FROM unidade WHERE id=?`, x.unidade_id).numero })),
+      contas_atrasadas: todas.map((x) => ({ ...x, numero: db.get(`SELECT rotulo numero FROM unidade WHERE id=?`, x.unidade_id).numero })),
     };
   }
 
@@ -671,14 +674,14 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const titular = db.get(`SELECT nome FROM pessoa WHERE unidade_id=? AND papel='Titular'`, u.id);
     const comp = db.get(`SELECT MAX(competencia) m FROM conta WHERE unidade_id=?`, u.id).m;
     const emp = db.get(`SELECT nome, sindico FROM empreendimento WHERE id=?`, c.emp);
-    return { emitivel: debitos.length === 0, debitos, unidade: u.numero, titular: titular?.nome, competencia: comp, empreendimento: emp.nome, sindico: emp.sindico, emitida_em: agora(),
+    return { emitivel: debitos.length === 0, debitos, unidade: u.rotulo, titular: titular?.nome, competencia: comp, empreendimento: emp.nome, sindico: emp.sindico, emitida_em: agora(),
       validacao: debitos.length ? null : Buffer.from(`${c.emp}:${u.id}:${comp}:${hoje()}`).toString('base64url') };
   });
 
   // Reservas de áreas comuns
   r.get('/api/areas', { perm: ['reservas', 'app'] }, (c) => {
     const areas = db.all(`SELECT * FROM area_comum WHERE empreendimento_id=? ORDER BY id`, c.emp);
-    const reservas = db.all(`SELECT r.*, u.numero, a.nome area FROM reserva_area r JOIN area_comum a ON a.id=r.area_id LEFT JOIN unidade u ON u.id=r.unidade_id
+    const reservas = db.all(`SELECT r.*, u.rotulo numero, a.nome area FROM reserva_area r JOIN area_comum a ON a.id=r.area_id LEFT JOIN unidade u ON u.id=r.unidade_id
       WHERE a.empreendimento_id=? AND r.status<>'cancelada' AND r.data >= ? ORDER BY r.data, r.inicio`, c.emp, hoje());
     return { areas, reservas, dias: Array.from({ length: 14 }, (_, i) => addHoras(agora(), 24 * i).slice(0, 10)) };
   });
@@ -694,7 +697,7 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     const ini = Number(b.inicio), fim = Number(b.fim);
     if (!(fim > ini) || ini < 0 || fim > 24) throw new RegraErro('Horário inválido.');
     if (b.data < hoje()) throw new RegraErro('Data no passado.');
-    const conflito = db.get(`SELECT r.*, u.numero FROM reserva_area r LEFT JOIN unidade u ON u.id=r.unidade_id WHERE r.area_id=? AND r.data=? AND r.status<>'cancelada' AND r.inicio < ? AND r.fim > ?`, area.id, b.data, fim, ini);
+    const conflito = db.get(`SELECT r.*, u.rotulo numero FROM reserva_area r LEFT JOIN unidade u ON u.id=r.unidade_id WHERE r.area_id=? AND r.data=? AND r.status<>'cancelada' AND r.inicio < ? AND r.fim > ?`, area.id, b.data, fim, ini);
     if (conflito) throw new RegraErro(`${area.nome} já está ocupado nesse horário (${conflito.titulo || 'Apto ' + conflito.numero}).`, 409);
     const id = db.run(`INSERT INTO reserva_area (area_id,unidade_id,titulo,data,inicio,fim,status) VALUES (?,?,?,?,?,?,?)`, area.id, unidadeId, b.titulo || null, b.data, ini, fim, unidadeId ? 'pendente' : 'confirmada').lastInsertRowid;
     auditar(c, 'reserva_area', id, 'criar', null, { area: area.nome, data: b.data, inicio: ini, fim });
@@ -797,18 +800,18 @@ export function criarApp({ db, agora = () => new Date().toISOString(), log = () 
     if (P('vendas.ver')) {
       for (const x of db.all(`SELECT id,nome,origem,criado_em FROM cliente WHERE empreendimento_id=? AND etapa='novo' AND criado_em > ?`, c.emp, addHoras(t, -72)))
         n.push({ chave: `lead:${x.id}`, tipo: 'lead', icone: '✨', texto: `Novo lead: ${x.nome} (${x.origem || '—'})`, em: x.criado_em, link: '#/clientes' });
-      for (const x of db.all(`SELECT r.*, u.numero, c.nome FROM reserva_unidade r JOIN unidade u ON u.id=r.unidade_id JOIN cliente c ON c.id=r.cliente_id WHERE u.empreendimento_id=? AND r.status='ativa' AND r.expira_em < ?`, c.emp, addHoras(t, 72)))
+      for (const x of db.all(`SELECT r.*, u.rotulo numero, c.nome FROM reserva_unidade r JOIN unidade u ON u.id=r.unidade_id JOIN cliente c ON c.id=r.cliente_id WHERE u.empreendimento_id=? AND r.status='ativa' AND r.expira_em < ?`, c.emp, addHoras(t, 72)))
         n.push({ chave: `reserva:${x.id}:${x.expira_em}`, tipo: 'reserva', icone: '⏳', texto: `Reserva do Apto ${x.numero} (${x.nome}) vence em ${Math.max(0, Math.round((new Date(x.expira_em) - new Date(t)) / 3600000))} h`, em: x.criado_em, link: `#/espelho/${x.unidade_id}` });
       for (const x of db.all(`SELECT p.*, c.nome FROM proposta p JOIN cliente c ON c.id=p.cliente_id WHERE p.empreendimento_id=? AND p.status='aguardando_aprovacao'`, c.emp))
         if (P('vendas.gerir')) n.push({ chave: `aprov:${x.id}`, tipo: 'aprovacao', icone: '✅', texto: `Proposta ${x.numero} (${x.nome}) aguarda aprovação de ${x.desconto_pct}% de desconto`, em: x.criado_em, link: '#/propostas' });
     }
-    if (P('chamados')) for (const x of db.all(`SELECT ch.*, u.numero FROM chamado ch LEFT JOIN unidade u ON u.id=ch.unidade_id WHERE ch.empreendimento_id=? AND ch.status<>'concluido'`, c.emp).map(comSla).filter((x) => x.fora_prazo))
+    if (P('chamados')) for (const x of db.all(`SELECT ch.*, u.rotulo numero FROM chamado ch LEFT JOIN unidade u ON u.id=ch.unidade_id WHERE ch.empreendimento_id=? AND ch.status<>'concluido'`, c.emp).map(comSla).filter((x) => x.fora_prazo))
       n.push({ chave: `sla:${x.id}`, tipo: 'sla', icone: '🔧', texto: `${x.titulo} · ${x.numero ? 'Apto ' + x.numero : 'Área comum'} fora do prazo há ${x.horas_atraso} h`, em: x.prazo_limite, link: '#/chamados' });
-    if (P('portaria')) for (const x of db.all(`SELECT e.*, u.numero FROM encomenda e JOIN unidade u ON u.id=e.unidade_id WHERE e.empreendimento_id=? AND e.entregue_em IS NULL AND e.chegada < ?`, c.emp, addHoras(t, -24 * ENCOMENDA_PARADA_DIAS)))
+    if (P('portaria')) for (const x of db.all(`SELECT e.*, u.rotulo numero FROM encomenda e JOIN unidade u ON u.id=e.unidade_id WHERE e.empreendimento_id=? AND e.entregue_em IS NULL AND e.chegada < ?`, c.emp, addHoras(t, -24 * ENCOMENDA_PARADA_DIAS)))
       n.push({ chave: `enc:${x.id}`, tipo: 'encomenda', icone: '📦', texto: `Encomenda ${x.loja || ''} parada há ${diasEntre(x.chegada, t)} dias · Apto ${x.numero}`, em: x.chegada, link: '#/portaria' });
     if (P('financeiro')) {
       const atr = {};
-      for (const x of db.all(`SELECT c.*, u.numero FROM conta c JOIN unidade u ON u.id=c.unidade_id WHERE u.empreendimento_id=? AND c.pago_em IS NULL AND c.vencimento < ?`, c.emp, hoje()).map(comAtualizacao)) {
+      for (const x of db.all(`SELECT c.*, u.rotulo numero FROM conta c JOIN unidade u ON u.id=c.unidade_id WHERE u.empreendimento_id=? AND c.pago_em IS NULL AND c.vencimento < ?`, c.emp, hoje()).map(comAtualizacao)) {
         const a = (atr[x.numero] ||= { n: 0, v: 0, id: x.unidade_id, venc: x.vencimento }); a.n++; a.v += x.valor_atualizado;
       }
       for (const [num, a] of Object.entries(atr)) n.push({ chave: `atraso:${num}:${a.n}`, tipo: 'atraso', icone: '💸', texto: `Apto ${num} com ${a.n} conta(s) em atraso · ${round2(a.v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`, em: a.venc, link: '#/financeiro' });

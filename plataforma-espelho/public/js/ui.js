@@ -125,3 +125,24 @@ export function baixar(nome, conteudo, tipo = 'application/json') {
 }
 
 export const iniciais = (nome) => String(nome || '?').split(' ').filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
+
+/**
+ * Espelho em grade (andar × coluna), um bloco por torre. `celula(u, texto)` monta cada célula;
+ * com várias torres o texto da célula é o número dentro da torre e o título do bloco traz a torre.
+ */
+export function gradeTorres(torres, unidades, celula) {
+  const varias = torres.length > 1;
+  return torres.map((t) => {
+    const us = unidades.filter((u) => u.torre_id === t.id);
+    if (!us.length) return null;
+    const andares = [...new Set(us.map((u) => u.andar))].sort((a, b) => b - a);
+    const colunas = [...new Set(us.map((u) => u.coluna))].sort((a, b) => a - b);
+    return h('div', { class: 'grade-torre' },
+      varias ? h('h4', {}, `${t.nome} `, h('small', {}, `· ${us.length} unidades`)) : null,
+      h('div', { class: 'grade-espelho', style: { gridTemplateColumns: `auto repeat(${colunas.length}, 1fr)` } },
+        andares.flatMap((a) => [h('span', { class: 'andar' }, `${a}º`), ...colunas.map((c) => {
+          const u = us.find((x) => x.andar === a && x.coluna === c);
+          return u ? celula(u, varias ? u.numero_torre : u.numero) : h('span');
+        })])));
+  });
+}

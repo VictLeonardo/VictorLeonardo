@@ -1,4 +1,4 @@
-import { h, fmt, tag, modal, formulario, toast, vazio, whatsapp, baixar, iniciais } from '../ui.js';
+import { h, fmt, tag, modal, formulario, toast, vazio, whatsapp, baixar, iniciais, gradeTorres } from '../ui.js';
 import { estado, get, post, patch, del, pode } from '../api.js';
 
 const TIPO_CONTA = { condominio: 'Condomínio', luz: 'Luz', agua: 'Água', gas: 'Gás' };
@@ -12,19 +12,13 @@ const statusChamado = (c) => c.status === 'concluido' ? tag('Concluído', 'ok') 
 export async function painelCondominio(base) {
   const c = await get('/api/condominio');
   const e = c.empreendimento;
-  const andares = [...new Set(c.unidades.map((u) => u.andar))].sort((a, b) => b - a);
-  const colunas = [...new Set(c.unidades.map((u) => u.coluna))].sort();
   return h('div', {},
     h('h2', {}, `Condomínio ${e.nome}`),
     h('p', { class: 'sub' }, `${e.entrega ? 'entregue em ' + fmt.mes(e.entrega) + ' · ' : ''}${e.sindico || 'sem síndico'} · ${c.habitadas} apartamentos com morador`),
     h('div', { class: 'cartoes tres' }, cartao('Portaria', `${c.volumes} volumes`), cartao('Chamados', c.chamados_ativos, `${c.chamados_fora_prazo} fora do prazo`), cartao('Atraso', fmt.brl(c.atraso_total), `${c.unidades_atraso} aptos`)),
     h('h3', {}, 'Mapa do condomínio'),
-    h('div', { class: 'grade-espelho', style: { gridTemplateColumns: `auto repeat(${colunas.length}, 1fr)` } },
-      andares.flatMap((a) => [h('span', { class: 'andar' }, `${a}º`), ...colunas.map((col) => {
-        const u = c.unidades.find((x) => x.andar === a && x.coluna === col);
-        return u ? h('a', { href: `#/${base}/${u.numero}`, class: `celula ${u.habitada ? 'morador' : 'vazia'}`, title: u.habitada ? `Apto ${u.numero} · ${u.morador}` : `Apto ${u.numero} · sem morador` },
-          u.numero, h('small', {}, [u.encomendas && '📦', u.chamados && '🔧', u.atraso && '💸'].filter(Boolean).join(''))) : h('span');
-      })])),
+    gradeTorres(c.torres, c.unidades, (u, texto) => h('a', { href: `#/${base}/${u.numero}`, class: `celula ${u.habitada ? 'morador' : 'vazia'}`, title: u.habitada ? `Apto ${u.numero} · ${u.morador}` : `Apto ${u.numero} · sem morador` },
+      texto, h('small', {}, [u.encomendas && '📦', u.chamados && '🔧', u.atraso && '💸'].filter(Boolean).join('')))),
     lista('Encomendas por apartamento', '#/portaria', 'Portaria →', c.encomendas_por_apto.map((x) => [`Apto ${x.numero}`, x.morador, `${x.n} vol.`, `#/${base}/${x.numero}`])),
     lista('Chamados abertos', '#/chamados', 'Ver todos →', c.chamados.map((x) => [x.numero ? `Apto ${x.numero}` : 'Área comum', x.titulo, x.fora_prazo ? '⚠ fora do prazo' : x.status === 'andamento' ? 'em andamento' : 'aberto', x.numero ? `#/${base}/${x.numero}` : '#/chamados'])),
     lista('Contas em atraso', '#/financeiro', 'Financeiro →', c.atrasos.map((x) => [`Apto ${x.numero}`, x.morador, fmt.brl(x.valor), `#/${base}/${x.numero}`])));

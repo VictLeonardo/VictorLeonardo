@@ -22,7 +22,8 @@ As decisões abaixo foram **adotadas como padrão provisório** para conseguir i
 | RF-01 Login (e-mail/senha) | ✅ senhas com scrypt, sessão em cookie HttpOnly de 12 h. SSO e 2FA ficam para depois | `server/auth.js` |
 | RF-02 Perfis e permissões | ✅ admin, gestor, corretor, síndico, porteiro, morador; cada rota declara a permissão | `server/auth.js` |
 | RF-03 Multi-empreendimento | ✅ seletor no topo; isolamento por empresa no servidor | `server/app.js` |
-| RF-04 Cadastros | ✅ empreendimento, plantas com ambientes, unidades (gerador de grade), áreas comuns, armários e usuários (senha provisória, reset, desativar). Exclusão bloqueada quando há histórico. Torres/blocos e depósitos ainda não | tela *Cadastros* |
+| RF-04 Cadastros | ✅ empreendimento, **torres/blocos**, plantas com ambientes, unidades (gerador de grade por torre), áreas comuns, armários e usuários (senha provisória, reset, desativar). Exclusão bloqueada quando há histórico. Depósitos ainda não | tela *Cadastros* |
+| Torres / blocos | ✅ andares e unidades por andar por torre; aptos identificados como `A-101` quando há mais de uma torre (numeração pode repetir entre torres); prédio 3D com seletor de torre; espelho e mapa do condomínio agrupados por torre; aba Torres e coluna Torre na planilha; bancos antigos migrados para "Torre única" | `server/torres.js` |
 | Peça 14 Planilha de importação | ✅ modelo `.xlsx` com 8 abas, listas suspensas e instruções; validação por aba e linha sem gravar; importação atômica; reimportação atualiza sem duplicar | `docs/planilha-importacao-modelo.xlsx`, `server/importacao.js` |
 | RF-05 Tabela de preços versionada | ✅ regra paramétrica, histórico, reprecifica só o estoque, com auditoria | tela *Tabela de preços* |
 | RF-06/07/08 Espelho 3D | ✅ técnica imagem + máscara, clique abre a unidade, deep link `#/espelho/801`, câmeras, zoom, giro, dia/noite, salvar imagem, tela cheia, filtro por planta, legenda | `public/js/predio.js` |
@@ -62,6 +63,8 @@ As decisões abaixo foram **adotadas como padrão provisório** para conseguir i
 - [x] Peça 14: planilha de importação de unidades, plantas e preços reais
 - [x] Telas de cadastro (empreendimento, plantas, unidades, usuários)
 - [ ] Enviar o modelo da planilha ao cliente piloto e importar os dados reais
-- [ ] Torres/blocos (hoje cada empreendimento é uma torre)
+- [x] Torres/blocos
+- [ ] Vista do conjunto (todas as torres na mesma imagem, com B = torre na máscara) quando houver renders reais do conjunto
+- [ ] Depósitos (box) como unidade vinculada
 - [ ] Peça 13: caderno de especificação dos renders para o estúdio
 - [ ] Migrar para PostgreSQL quando houver servidor de produção

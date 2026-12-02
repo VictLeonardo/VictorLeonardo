@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS empreendimento (
   bairro TEXT,
   situacao TEXT,
   entrega TEXT,
-  andares INTEGER NOT NULL,
-  unidades_por_andar INTEGER NOT NULL,
+  andares INTEGER NOT NULL,           -- resumo: maior número de andares entre as torres
+  unidades_por_andar INTEGER NOT NULL, -- resumo: maior número de unidades por andar entre as torres
   sindico TEXT,
   criado_em TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -66,10 +66,26 @@ CREATE TABLE IF NOT EXISTS tabela_preco (
   UNIQUE (empreendimento_id, competencia)
 );
 
+-- Torres / blocos. Andares e unidades por andar são de cada torre.
+CREATE TABLE IF NOT EXISTS torre (
+  id INTEGER PRIMARY KEY,
+  empreendimento_id INTEGER NOT NULL REFERENCES empreendimento(id),
+  codigo TEXT NOT NULL,             -- curto, entra no rótulo da unidade: A, B, 1, T2
+  nome TEXT NOT NULL,               -- Torre A, Bloco Jasmim…
+  andares INTEGER NOT NULL CHECK (andares BETWEEN 1 AND 200),
+  unidades_por_andar INTEGER NOT NULL CHECK (unidades_por_andar BETWEEN 1 AND 40),
+  ordem INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (empreendimento_id, codigo),
+  CHECK (length(codigo) BETWEEN 1 AND 4 AND codigo NOT GLOB '*[^A-Za-z0-9]*')
+);
+
 CREATE TABLE IF NOT EXISTS unidade (
   id INTEGER PRIMARY KEY,
   empreendimento_id INTEGER NOT NULL REFERENCES empreendimento(id),
-  numero TEXT NOT NULL,
+  torre_id INTEGER NOT NULL REFERENCES torre(id),
+  numero TEXT NOT NULL,             -- número dentro da torre (101)
+  rotulo TEXT NOT NULL,             -- identificação única no empreendimento: "101" (uma torre) ou "A-101"
+
   andar INTEGER NOT NULL,
   coluna INTEGER NOT NULL,
   planta_id INTEGER NOT NULL REFERENCES planta(id),
@@ -80,8 +96,9 @@ CREATE TABLE IF NOT EXISTS unidade (
   bloqueio_motivo TEXT,
   bloqueio_por INTEGER REFERENCES usuario(id),
   vaga TEXT,
-  UNIQUE (empreendimento_id, numero),
-  UNIQUE (empreendimento_id, andar, coluna),
+  UNIQUE (empreendimento_id, rotulo),
+  UNIQUE (torre_id, numero),
+  UNIQUE (torre_id, andar, coluna),
   -- inconsistência #4: vaga sempre no padrão G<n>-<nn>
   CHECK (vaga IS NULL OR vaga GLOB 'G[0-9]-[0-9][0-9]'),
   -- RF-13: bloqueio exige motivo

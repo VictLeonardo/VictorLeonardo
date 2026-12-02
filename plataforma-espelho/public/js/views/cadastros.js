@@ -9,6 +9,7 @@ const SITUACOES = ['lançamento', 'em obras', 'pronto para morar'];
 
 const ABAS = [
   { id: 'empreendimento', rotulo: 'Empreendimento', perm: 'cadastros', tela: abaEmpreendimento },
+  { id: 'torres', rotulo: 'Torres', perm: 'cadastros', tela: abaTorres },
   { id: 'plantas', rotulo: 'Plantas', perm: 'cadastros', tela: abaPlantas },
   { id: 'unidades', rotulo: 'Unidades', perm: 'cadastros', tela: abaUnidades },
   { id: 'areas', rotulo: 'Áreas comuns', perm: ['cadastros', 'condominio.cadastros'], tela: abaAreas },
@@ -51,31 +52,38 @@ function camposEmp(e = {}) {
     { nome: 'bairro', rotulo: 'Bairro', valor: e.bairro },
     { nome: 'situacao', rotulo: 'Situação', tipo: 'select', opcoes: [['', '—'], ...SITUACOES.map((s) => [s, s])], valor: e.situacao || '' },
     { nome: 'entrega', rotulo: 'Entrega das chaves', tipo: 'month', valor: e.entrega },
-    { nome: 'andares', rotulo: 'Andares com unidades', tipo: 'number', min: 1, max: 200, obrig: true, valor: e.andares },
-    { nome: 'unidades_por_andar', rotulo: 'Unidades por andar (colunas)', tipo: 'number', min: 1, max: 40, obrig: true, valor: e.unidades_por_andar },
     { nome: 'sindico', rotulo: 'Síndico(a)', valor: e.sindico },
   ];
 }
+const camposTorre = (t = {}) => [
+  { nome: 'codigo', rotulo: 'Código (1 a 4 letras ou números)', obrig: true, valor: t.codigo, placeholder: 'A, B, T2…', ajuda: 'Com mais de uma torre, os aptos aparecem como A-101, B-101…' },
+  { nome: 'nome', rotulo: 'Nome', obrig: true, valor: t.nome, placeholder: 'Torre A, Bloco Jasmim…' },
+  { nome: 'andares', rotulo: 'Andares com unidades', tipo: 'number', min: 1, max: 200, obrig: true, valor: t.andares },
+  { nome: 'unidades_por_andar', rotulo: 'Unidades por andar (colunas)', tipo: 'number', min: 1, max: 40, obrig: true, valor: t.unidades_por_andar },
+];
 export function modalNovoEmpreendimento() {
-  modal('Novo empreendimento', (fechar) => formulario(camposEmp(), {
+  const primeira = camposTorre({ codigo: 'A', nome: 'Torre única' }).map((c) => ({ ...c, nome: c.nome === 'codigo' ? 'torre_codigo' : c.nome === 'nome' ? 'torre_nome' : c.nome,
+    rotulo: c.nome === 'nome' ? 'Nome da primeira torre' : c.nome === 'codigo' ? 'Código da primeira torre' : c.rotulo }));
+  modal('Novo empreendimento', (fechar) => formulario([...camposEmp(), ...primeira], {
     rotulo: 'Criar', fechar,
     enviar: async (v) => {
       const r = await post('/api/empreendimentos', v);
-      toast('Empreendimento criado. Cadastre as plantas e gere as unidades.');
+      toast('Empreendimento criado. Adicione outras torres, se houver, e cadastre as plantas.');
       fechar(); empreendimentosMudaram(r.id); location.hash = '#/cadastros/plantas';
     },
   }));
 }
 function abaEmpreendimento(d) {
   const e = d.empreendimento;
-  const ocup = d.unidades.length, total = e.andares * e.unidades_por_andar;
+  const ocup = d.unidades.length, total = d.torres.reduce((s, t) => s + t.andares * t.unidades_por_andar, 0);
   return h('div', { class: 'grade-2' },
     h('section', { class: 'bloco' }, h('h3', {}, 'Dados do empreendimento'),
       formulario(camposEmp(e), { rotulo: 'Salvar', enviar: async (v) => { await patch(`/api/empreendimentos/${e.id}`, v); toast('Empreendimento salvo'); empreendimentosMudaram(e.id); } })),
     h('section', { class: 'bloco' }, h('h3', {}, 'Situação do cadastro'),
-      h('div', { class: 'cartoes dois' }, cartao('Plantas', d.plantas.length), cartao('Unidades', `${ocup} de ${total} posições`),
+      h('div', { class: 'cartoes dois' }, cartao('Torres', d.torres.length), cartao('Plantas', d.plantas.length), cartao('Unidades', `${ocup} de ${total} posições`),
         cartao('Tabela de preços', d.tabela ? `ativa · ${d.tabela.competencia}` : 'nenhuma'), cartao('Áreas · locais', `${d.areas.length} · ${d.locais.length}`)),
       h('ol', { class: 'passos' },
+        passo(true, `Torres: ${d.torres.map((t) => `${t.nome} (${t.andares} andares × ${t.unidades_por_andar})`).join(', ')}`, 'torres'),
         passo(d.plantas.length > 0, 'Cadastrar as plantas', 'plantas'),
         passo(!!d.tabela, 'Ativar a tabela de preços', null, '#/precos'),
         passo(ocup === total && total > 0, `Gerar as unidades (${ocup}/${total})`, 'unidades'),
@@ -85,6 +93,33 @@ function abaEmpreendimento(d) {
       h('div', { class: 'acoes' }, h('button', { onclick: modalNovoEmpreendimento }, '+ Novo empreendimento'))));
 }
 const passo = (feito, texto, aba, href) => h('li', { class: feito ? 'feito' : '' }, feito ? '✓ ' : '○ ', h('a', { href: href || `#/cadastros/${aba}` }, texto));
+
+// ===================================================================== Torres
+function modalTorre(t, recarregar) {
+  modal(t ? t.nome : 'Nova torre', (fechar) => h('div', {},
+    t?.n_unidades ? h('div', { class: 'aviso mute' }, `Esta torre tem ${t.n_unidades} unidade(s): andares e colunas não podem ficar abaixo das que já existem.`) : null,
+    formulario([...camposTorre(t || {}), { nome: 'ordem', rotulo: 'Ordem de exibição', tipo: 'number', min: 1, valor: t?.ordem }], {
+      rotulo: 'Salvar', fechar,
+      enviar: async (v) => {
+        const corpo = { ...v, ordem: v.ordem === '' ? undefined : Number(v.ordem) };
+        t ? await patch(`/api/torres/${t.id}`, corpo) : await post('/api/torres', corpo);
+        toast(t ? 'Torre salva' : 'Torre criada. Gere as unidades dela na aba Unidades.'); fechar(); recarregar();
+      },
+    })));
+}
+function abaTorres(d, recarregar) {
+  const varias = d.torres.length > 1;
+  return h('div', {},
+    h('p', { class: 'sub' }, varias ? 'Os aptos são identificados pela torre: A-101, B-101…' : 'Com uma torre só, os aptos são identificados só pelo número (101). Ao criar a segunda torre, passam a levar o código (A-101).'),
+    h('div', { class: 'acoes' }, h('button', { class: 'primario', onclick: () => modalTorre(null, recarregar) }, '+ Nova torre')),
+    tabela(['Ordem', 'Código', 'Nome', 'Andares', 'Unidades por andar', 'Posições', 'Unidades', ''], d.torres.map((t) => h('tr', {},
+      h('td', { class: 'num' }, t.ordem), h('td', {}, h('strong', {}, t.codigo)), h('td', {}, t.nome), h('td', { class: 'num' }, t.andares), h('td', { class: 'num' }, t.unidades_por_andar),
+      h('td', { class: 'num' }, t.andares * t.unidades_por_andar), h('td', { class: 'num' }, t.n_unidades),
+      h('td', { class: 'acoes-linha' }, h('button', { class: 'pequeno', onclick: () => modalTorre(t, recarregar) }, 'Editar'),
+        h('a', { class: 'botao pequeno', href: '#/cadastros/unidades', onclick: () => salvarTorre(t.id) }, 'Unidades'),
+        !t.n_unidades && varias ? h('button', { class: 'pequeno', onclick: () => confirmarExcluir(`a ${t.nome}`, () => del(`/api/torres/${t.id}`).then(recarregar)) }, 'Excluir') : null))),
+    'Nenhuma torre.'));
+}
 
 // ===================================================================== Plantas
 const ambientesParaTexto = (amb) => (amb || []).map((a) => `${a.nome} ${String(a.m2).replace('.', ',')}`).join('\n');
@@ -128,12 +163,16 @@ function abaPlantas(d, recarregar) {
 }
 
 // ===================================================================== Unidades
-function camposUnidade(d, u) {
-  const e = d.empreendimento;
+const lerTorreSalva = () => { try { return Number(sessionStorage.getItem('torre-cadastro')); } catch { return 0; } };
+const salvarTorre = (id) => { try { sessionStorage.setItem('torre-cadastro', id); } catch { /* sem armazenamento */ } };
+
+function camposUnidade(d, u, torreId) {
+  const varias = d.torres.length > 1;
   return [
-    { nome: 'numero', rotulo: 'Número do apto', obrig: true, valor: u?.numero },
-    { nome: 'andar', rotulo: `Andar (1 a ${e.andares})`, tipo: 'number', min: 1, max: e.andares, obrig: true, valor: u?.andar },
-    { nome: 'coluna', rotulo: `Coluna (1 a ${e.unidades_por_andar})`, tipo: 'number', min: 1, max: e.unidades_por_andar, obrig: true, valor: u?.coluna },
+    ...(varias ? [{ nome: 'torre_id', rotulo: 'Torre', tipo: 'select', obrig: true, opcoes: d.torres.map((t) => [t.id, `${t.nome} (${t.andares} andares × ${t.unidades_por_andar})`]), valor: u?.torre_id ?? torreId }] : []),
+    { nome: 'numero', rotulo: varias ? 'Número do apto na torre' : 'Número do apto', obrig: true, valor: u?.numero_torre, placeholder: '101' },
+    { nome: 'andar', rotulo: 'Andar', tipo: 'number', min: 1, obrig: true, valor: u?.andar },
+    { nome: 'coluna', rotulo: 'Coluna (posição no andar)', tipo: 'number', min: 1, obrig: true, valor: u?.coluna },
     { nome: 'planta_id', rotulo: 'Planta', tipo: 'select', obrig: true, opcoes: d.plantas.map((p) => [p.id, `${p.codigo} · ${p.nome} · ${p.area} m²`]), valor: u?.planta_id },
     { nome: 'vista', rotulo: 'Vista', obrig: true, valor: u?.vista, placeholder: 'Frente mar, Vista cidade…' },
     { nome: 'frente_mar', rotulo: 'Vista privilegiada (aplica o ágio da tabela)', tipo: 'checkbox', valor: !!u?.frente_mar },
@@ -141,11 +180,11 @@ function camposUnidade(d, u) {
     { nome: 'preco', rotulo: 'Preço (R$)', tipo: 'number', step: 1, min: 0, valor: u?.preco, ajuda: d.tabela ? 'Vazio = calcula pela tabela de preços ativa.' : 'Sem tabela de preços ativa: informe o preço ou ative uma tabela.' },
   ];
 }
-function modalUnidade(d, u, recarregar) {
+function modalUnidade(d, u, recarregar, torreId) {
   const negociada = u && ['reservado', 'vendido'].includes(u.status);
   modal(u ? `Apto ${u.numero}` : 'Nova unidade', (fechar) => h('div', {},
-    negociada ? h('div', { class: 'aviso warn' }, `Unidade ${u.status}: o preço não muda${u.status === 'vendido' ? ' e a planta não pode ser trocada' : ''}.`) : null,
-    formulario(camposUnidade(d, u), {
+    negociada ? h('div', { class: 'aviso warn' }, `Unidade ${u.status}: o preço, a torre e o número não mudam${u.status === 'vendido' ? ', e a planta não pode ser trocada' : ''}.`) : null,
+    formulario(camposUnidade(d, u, torreId), {
       rotulo: 'Salvar', fechar,
       enviar: async (v) => {
         const corpo = { ...v, preco: v.preco === '' ? null : Number(v.preco) };
@@ -155,52 +194,67 @@ function modalUnidade(d, u, recarregar) {
       },
     })), { largura: 520 });
 }
-function modalGerar(d, recarregar) {
-  const e = d.empreendimento;
+function modalGerar(d, t, recarregar) {
   if (!d.plantas.length) { toast('Cadastre ao menos uma planta antes.', 'erro'); ir('plantas'); return; }
-  const linhas = Array.from({ length: e.unidades_por_andar }, (_, i) => {
+  const daTorre = d.unidades.filter((u) => u.torre_id === t.id);
+  const linhas = Array.from({ length: t.unidades_por_andar }, (_, i) => {
     const col = i + 1;
     const plantaSel = h('select', { 'aria-label': `Planta da coluna ${col}` }, h('option', { value: '' }, '— não gerar —'), d.plantas.map((p) => h('option', { value: p.id }, `${p.codigo} · ${p.area} m²`)));
     const vista = h('input', { placeholder: 'Vista', 'aria-label': `Vista da coluna ${col}` });
     const priv = h('input', { type: 'checkbox', 'aria-label': `Coluna ${col} com vista privilegiada` });
-    const existentes = d.unidades.filter((u) => u.coluna === col);
+    const existentes = daTorre.filter((u) => u.coluna === col);
     if (existentes[0]) { plantaSel.value = existentes[0].planta_id; vista.value = existentes[0].vista; priv.checked = !!existentes[0].frente_mar; }
     else plantaSel.value = d.plantas[0].id; // posição vazia: sugere a primeira planta (pode escolher "não gerar")
-    return { col, plantaSel, vista, priv, tr: h('tr', {}, h('td', {}, h('strong', {}, `Coluna ${col}`), h('small', { class: 'sub' }, ` · ${existentes.length}/${e.andares} existentes`)), h('td', {}, plantaSel), h('td', {}, vista), h('td', {}, h('label', { class: 'check' }, priv, ' privilegiada'))) };
+    return { col, plantaSel, vista, priv, tr: h('tr', {}, h('td', {}, h('strong', {}, `Coluna ${col}`), h('small', { class: 'sub' }, ` · ${existentes.length}/${t.andares} existentes`)), h('td', {}, plantaSel), h('td', {}, vista), h('td', {}, h('label', { class: 'check' }, priv, ' privilegiada'))) };
   });
   const erro = h('div', { class: 'erro', role: 'alert' });
-  modal('Gerar grade de unidades', (fechar) => h('div', {},
-    h('p', { class: 'sub' }, `Cria as unidades que faltam do 1º ao ${e.andares}º andar, numeradas andar + coluna (101, 102… ${e.andares}${String(e.unidades_por_andar).padStart(2, '0')}). Posições já cadastradas são mantidas.`),
-    h('table', { class: 'tabela compacta' }, h('thead', {}, h('tr', {}, ['Coluna', 'Planta', 'Vista', ''].map((t) => h('th', {}, t)))), h('tbody', {}, linhas.map((l) => l.tr))),
+  const prefixo = d.torres.length > 1 ? `${t.codigo}-` : '';
+  modal(d.torres.length > 1 ? `Gerar unidades · ${t.nome}` : 'Gerar grade de unidades', (fechar) => h('div', {},
+    h('p', { class: 'sub' }, `Cria as unidades que faltam do 1º ao ${t.andares}º andar, numeradas andar + coluna (${prefixo}101, ${prefixo}102… ${prefixo}${t.andares}${String(t.unidades_por_andar).padStart(2, '0')}). Posições já cadastradas são mantidas.`),
+    h('table', { class: 'tabela compacta' }, h('thead', {}, h('tr', {}, ['Coluna', 'Planta', 'Vista', ''].map((x) => h('th', {}, x)))), h('tbody', {}, linhas.map((l) => l.tr))),
     d.tabela ? h('small', { class: 'sub' }, `Preços pela tabela ${d.tabela.competencia}.`) : h('div', { class: 'aviso warn' }, 'Sem tabela de preços ativa: as unidades ficam sem preço até você ativar uma.'),
     erro,
     h('div', { class: 'acoes' }, h('button', { onclick: fechar }, 'Cancelar'), h('button', { class: 'primario', onclick: async () => {
       erro.textContent = '';
       const colunas = linhas.filter((l) => l.plantaSel.value).map((l) => ({ coluna: l.col, planta_id: Number(l.plantaSel.value), vista: l.vista.value, frente_mar: l.priv.checked }));
-      try { const r = await post('/api/unidades/gerar', { colunas }); toast(`${r.criadas} unidade(s) criada(s) · ${r.mantidas} já existiam`); fechar(); recarregar(); } catch (err) { erro.textContent = err.message; }
+      try { const r = await post('/api/unidades/gerar', { torre_id: t.id, colunas }); toast(`${r.criadas} unidade(s) criada(s) · ${r.mantidas} já existiam`); fechar(); recarregar(); } catch (err) { erro.textContent = err.message; }
     } }, 'Gerar unidades'))), { largura: 680 });
 }
 function abaUnidades(d, recarregar) {
-  const e = d.empreendimento;
-  const total = e.andares * e.unidades_por_andar;
+  const varias = d.torres.length > 1;
+  let torreId = d.torres.some((t) => t.id === lerTorreSalva()) ? lerTorreSalva() : d.torres[0]?.id;
   let busca = '';
   const corpo = h('div');
+  const resumo = h('span', { class: 'sub' });
+  const torre = () => d.torres.find((t) => t.id === torreId);
   const render = () => {
+    const t = torre();
+    const daTorre = d.unidades.filter((u) => u.torre_id === torreId);
+    resumo.textContent = `${daTorre.length} de ${t.andares * t.unidades_por_andar} posições (${t.andares} andares × ${t.unidades_por_andar} por andar)`;
     const b = busca.toLowerCase();
-    const l = d.unidades.filter((u) => !b || u.numero.includes(b) || u.planta_codigo.toLowerCase() === b || (u.vista || '').toLowerCase().includes(b));
+    const l = daTorre.filter((u) => !b || u.numero.toLowerCase().includes(b) || u.planta_codigo.toLowerCase() === b || (u.vista || '').toLowerCase().includes(b));
     corpo.replaceChildren(tabela(['Apto', 'Andar', 'Coluna', 'Planta', 'Vista', 'Privilegiada', 'Vaga', 'Preço', 'Status', ''],
       l.map((u) => h('tr', {}, h('td', {}, h('strong', {}, u.numero)), h('td', { class: 'num' }, u.andar), h('td', { class: 'num' }, u.coluna), h('td', {}, u.planta_codigo), h('td', {}, u.vista),
         h('td', {}, u.frente_mar ? 'Sim' : '—'), h('td', {}, u.vaga || '—'), h('td', { class: 'num' }, u.preco ? fmt.brl0(u.preco) : tag('sem preço', 'warn')), h('td', {}, chip(u.status)),
         h('td', { class: 'acoes-linha' }, h('button', { class: 'pequeno', onclick: () => modalUnidade(d, u, recarregar) }, 'Editar'),
           ['disponivel', 'bloqueado'].includes(u.status) ? h('button', { class: 'pequeno', onclick: () => confirmarExcluir(`o apto ${u.numero}`, () => del(`/api/unidades/${u.id}`).then(recarregar)) }, 'Excluir') : null))),
-      'Nenhuma unidade. Use "Gerar grade" para criar todas de uma vez.'));
+      `Nenhuma unidade${varias ? ' nesta torre' : ''}. Use "Gerar grade" para criar todas de uma vez.`));
   };
+  if (!torre()) return vazio('Cadastre uma torre antes.');
   render();
   return h('div', {},
+    varias ? h('div', { class: 'chips seletor-torre', role: 'tablist', 'aria-label': 'Torre' }, d.torres.map((t) => {
+      const b = h('button', { class: `chip-btn ${t.id === torreId ? 'on' : ''}`, role: 'tab', 'aria-selected': t.id === torreId, onclick: () => {
+        torreId = t.id; salvarTorre(t.id);
+        b.parentElement.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+        render();
+      } }, `${t.nome} · ${t.n_unidades}`);
+      return b;
+    })) : null,
     h('div', { class: 'filtros' },
-      h('button', { class: 'primario', onclick: () => modalGerar(d, recarregar) }, '▦ Gerar grade'),
-      h('button', { onclick: () => d.plantas.length ? modalUnidade(d, null, recarregar) : toast('Cadastre uma planta antes.', 'erro') }, '+ Unidade'),
-      h('span', { class: 'sub' }, `${d.unidades.length} de ${total} posições (${e.andares} andares × ${e.unidades_por_andar} por andar)`),
+      h('button', { class: 'primario', onclick: () => modalGerar(d, torre(), recarregar) }, '▦ Gerar grade'),
+      h('button', { onclick: () => d.plantas.length ? modalUnidade(d, null, recarregar, torreId) : toast('Cadastre uma planta antes.', 'erro') }, '+ Unidade'),
+      resumo,
       h('div', { class: 'espaco' }),
       h('input', { type: 'search', placeholder: 'Buscar apto, planta, vista…', 'aria-label': 'Buscar unidade', oninput: (ev) => { busca = ev.target.value; render(); } })),
     corpo);

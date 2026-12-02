@@ -4,6 +4,7 @@ import { exigir } from './http.js';
 import { RegraErro, precoUnidade } from './rules.js';
 import { hashSenha, conferirSenha } from './auth.js';
 import { gerarModelo, importar } from './importacao.js';
+import { CODIGO_TORRE, rotuloDe, atualizarRotulos, sincronizarResumo, criarTorre, torresDo } from './torres.js';
 
 const PAPEIS = ['admin', 'gestor', 'corretor', 'sindico', 'porteiro', 'morador'];
 const TIPOS_LOCAL = ['armario', 'sala', 'geladeira', 'porteiro'];
@@ -27,6 +28,7 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
 
   r.get('/api/cadastros', CAD_COND, (c) => ({
     empreendimento: db.get(`SELECT * FROM empreendimento WHERE id=?`, c.emp),
+    torres: torresDo(db, c.emp),
     plantas: db.all(`SELECT p.*, (SELECT COUNT(*) FROM unidade u WHERE u.planta_id=p.id) n_unidades FROM planta p WHERE empreendimento_id=? ORDER BY codigo`, c.emp)
       .map((p) => ({ ...p, ambientes: JSON.parse(p.ambientes_json) })),
     unidades: listarUnidades(c.emp),
@@ -38,30 +40,72 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
 
   // ---------------------------------------------------------------- empreendimento
   const validarEmp = (b) => {
-    exigir(b, 'nome', 'andares', 'unidades_por_andar');
+    exigir(b, 'nome');
     if (b.entrega && !/^\d{4}-\d{2}$/.test(b.entrega)) throw new RegraErro('Entrega no formato AAAA-MM.', 400);
-    return { nome: b.nome.trim(), bairro: texto(b.bairro), situacao: texto(b.situacao), entrega: texto(b.entrega),
-      andares: inteiro(b.andares, 'Andares', 1, 200), unidades_por_andar: inteiro(b.unidades_por_andar, 'Unidades por andar', 1, 40), sindico: texto(b.sindico) };
+    return { nome: b.nome.trim(), bairro: texto(b.bairro), situacao: texto(b.situacao), entrega: texto(b.entrega), sindico: texto(b.sindico) };
   };
-  r.post('/api/empreendimentos', { ...CAD, semEmp: true }, (c) => {
+  /** Cria o empreendimento já com a primeira torre (andares e unidades por andar ficam na torre). */
+  r.post('/api/empreendimentos', { ...CAD, semEmp: true }, (c) => db.tx(() => {
     const e = validarEmp(c.body);
+    const t = validarTorre({ codigo: c.body.torre_codigo || 'A', nome: c.body.torre_nome || 'Torre única', andares: c.body.andares, unidades_por_andar: c.body.unidades_por_andar });
     const id = db.run(`INSERT INTO empreendimento (empresa_id,nome,bairro,situacao,entrega,andares,unidades_por_andar,sindico,criado_em) VALUES (?,?,?,?,?,?,?,?,?)`,
-      c.user.empresa_id, e.nome, e.bairro, e.situacao, e.entrega, e.andares, e.unidades_por_andar, e.sindico, agora()).lastInsertRowid;
+      c.user.empresa_id, e.nome, e.bairro, e.situacao, e.entrega, t.andares, t.unidades_por_andar, e.sindico, agora()).lastInsertRowid;
     c.emp = id;
-    auditar(c, 'empreendimento', id, 'criar', null, e);
+    criarTorre(db, id, t);
+    auditar(c, 'empreendimento', id, 'criar', null, { ...e, torre: t });
     return { id };
-  });
+  }));
   r.patch('/api/empreendimentos/:id', CAD, (c) => {
     if (Number(c.params.id) !== c.emp) throw new RegraErro('Selecione o empreendimento no topo antes de editar.', 400);
     const antes = db.get(`SELECT * FROM empreendimento WHERE id=?`, c.emp);
     const e = validarEmp({ ...antes, ...c.body });
-    const max = db.get(`SELECT MAX(andar) a, MAX(coluna) c FROM unidade WHERE empreendimento_id=?`, c.emp);
-    if (max.a > e.andares || max.c > e.unidades_por_andar) throw new RegraErro(`Já existem unidades até o ${max.a}º andar e a coluna ${max.c}. Exclua-as antes de reduzir.`, 409);
-    db.run(`UPDATE empreendimento SET nome=?,bairro=?,situacao=?,entrega=?,andares=?,unidades_por_andar=?,sindico=? WHERE id=?`, e.nome, e.bairro, e.situacao, e.entrega, e.andares, e.unidades_por_andar, e.sindico, c.emp);
+    db.run(`UPDATE empreendimento SET nome=?,bairro=?,situacao=?,entrega=?,sindico=? WHERE id=?`, e.nome, e.bairro, e.situacao, e.entrega, e.sindico, c.emp);
     auditar(c, 'empreendimento', c.emp, 'editar', antes, e);
     publicar(c.emp, 'unidade', {});
     return { ok: true };
   });
+
+  // ---------------------------------------------------------------- torres / blocos
+  function validarTorre(b) {
+    exigir(b, 'codigo', 'nome', 'andares', 'unidades_por_andar');
+    const codigo = String(b.codigo).trim().toUpperCase();
+    if (!CODIGO_TORRE.test(codigo)) throw new RegraErro('Código da torre: 1 a 4 letras ou números (ex.: A, B, T2).', 400);
+    return { codigo, nome: String(b.nome).trim(), andares: inteiro(b.andares, 'Andares', 1, 200), unidades_por_andar: inteiro(b.unidades_por_andar, 'Unidades por andar', 1, 40),
+      ordem: b.ordem === undefined || b.ordem === null || b.ordem === '' ? undefined : inteiro(b.ordem, 'Ordem', 1, 999) };
+  }
+  r.post('/api/torres', CAD, (c) => db.tx(() => {
+    const t = validarTorre(c.body);
+    if (db.get(`SELECT 1 x FROM torre WHERE empreendimento_id=? AND codigo=?`, c.emp, t.codigo)) throw new RegraErro(`Já existe a torre ${t.codigo}.`, 409);
+    const id = criarTorre(db, c.emp, t);
+    auditar(c, 'torre', id, 'criar', null, t);
+    publicar(c.emp, 'unidade', {});
+    return { id };
+  }));
+  r.patch('/api/torres/:id', CAD, (c) => db.tx(() => {
+    const antes = doEmp(c, 'torre', c.params.id);
+    const t = validarTorre({ ...antes, ...c.body });
+    if (t.codigo !== antes.codigo && db.get(`SELECT 1 x FROM torre WHERE empreendimento_id=? AND codigo=?`, c.emp, t.codigo)) throw new RegraErro(`Já existe a torre ${t.codigo}.`, 409);
+    const max = db.get(`SELECT MAX(andar) a, MAX(coluna) c FROM unidade WHERE torre_id=?`, antes.id);
+    if (max.a > t.andares || max.c > t.unidades_por_andar) throw new RegraErro(`A torre ${antes.codigo} já tem unidades até o ${max.a}º andar e a coluna ${max.c}. Exclua-as antes de reduzir.`, 409);
+    db.run(`UPDATE torre SET codigo=?, nome=?, andares=?, unidades_por_andar=?, ordem=? WHERE id=?`, t.codigo, t.nome, t.andares, t.unidades_por_andar, t.ordem ?? antes.ordem, antes.id);
+    atualizarRotulos(db, c.emp);
+    sincronizarResumo(db, c.emp);
+    auditar(c, 'torre', antes.id, 'editar', antes, t);
+    publicar(c.emp, 'unidade', {});
+    return { ok: true };
+  }));
+  r.delete('/api/torres/:id', CAD, (c) => db.tx(() => {
+    const t = doEmp(c, 'torre', c.params.id);
+    const n = db.get(`SELECT COUNT(*) n FROM unidade WHERE torre_id=?`, t.id).n;
+    if (n) throw new RegraErro(`A torre ${t.codigo} tem ${n} unidade(s). Exclua as unidades antes.`, 409);
+    if (db.get(`SELECT COUNT(*) n FROM torre WHERE empreendimento_id=?`, c.emp).n === 1) throw new RegraErro('O empreendimento precisa de pelo menos uma torre.', 409);
+    db.run(`DELETE FROM torre WHERE id=?`, t.id);
+    atualizarRotulos(db, c.emp);
+    sincronizarResumo(db, c.emp);
+    auditar(c, 'torre', t.id, 'excluir', { codigo: t.codigo, nome: t.nome }, null);
+    publicar(c.emp, 'unidade', {});
+    return { ok: true };
+  }));
 
   // ---------------------------------------------------------------- plantas
   const validarPlanta = (b) => {
@@ -97,24 +141,31 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
   });
 
   // ---------------------------------------------------------------- unidades
-  const empAtual = (c) => db.get(`SELECT * FROM empreendimento WHERE id=?`, c.emp);
+  /** Torre informada, ou a única torre do empreendimento. */
+  function torreDe(c, torreId) {
+    if (torreId) return doEmp(c, 'torre', torreId);
+    const ts = db.all(`SELECT * FROM torre WHERE empreendimento_id=?`, c.emp);
+    if (ts.length === 1) return ts[0];
+    throw new RegraErro('Informe a torre.', 400);
+  }
   const tabelaAtiva = (c) => db.get(`SELECT * FROM tabela_preco WHERE empreendimento_id=? AND ativa=1`, c.emp);
   function validarUnidade(c, b, atual) {
-    const e = empAtual(c);
     exigir(b, 'numero', 'andar', 'coluna', 'planta_id', 'vista');
-    const u = { numero: String(b.numero).trim(), andar: inteiro(b.andar, 'Andar', 1, e.andares), coluna: inteiro(b.coluna, 'Coluna', 1, e.unidades_por_andar),
+    const torre = torreDe(c, b.torre_id);
+    const u = { torre_id: torre.id, numero: String(b.numero).trim(), andar: inteiro(b.andar, 'Andar', 1, torre.andares), coluna: inteiro(b.coluna, 'Coluna', 1, torre.unidades_por_andar),
       planta_id: Number(b.planta_id), vista: String(b.vista).trim(), frente_mar: b.frente_mar ? 1 : 0, vaga: texto(b.vaga), preco: numero(b.preco, 'Preço', { opcional: true }) };
     const planta = doEmp(c, 'planta', u.planta_id);
     if (u.vaga && !/^G\d-\d\d$/.test(u.vaga)) throw new RegraErro('Vaga no formato G1-01.', 400);
-    const dup = db.get(`SELECT numero FROM unidade WHERE empreendimento_id=? AND id<>? AND (numero=? OR (andar=? AND coluna=?))`, c.emp, atual?.id ?? 0, u.numero, u.andar, u.coluna);
-    if (dup) throw new RegraErro(dup.numero === u.numero ? `Já existe o apto ${u.numero}.` : `Andar ${u.andar} / coluna ${u.coluna} já é o apto ${dup.numero}.`, 409);
+    if (!/^[A-Za-z0-9]{1,8}$/.test(u.numero)) throw new RegraErro('Número do apto: até 8 letras ou números.', 400);
+    const dup = db.get(`SELECT numero, rotulo FROM unidade WHERE torre_id=? AND id<>? AND (numero=? OR (andar=? AND coluna=?))`, torre.id, atual?.id ?? 0, u.numero, u.andar, u.coluna);
+    if (dup) throw new RegraErro(dup.numero === u.numero ? `Já existe o apto ${dup.rotulo}.` : `Andar ${u.andar} / coluna ${u.coluna} já é o apto ${dup.rotulo}.`, 409);
     if (u.preco === null) { const t = tabelaAtiva(c); if (t) u.preco = precoUnidade({ area: planta.area, andar: u.andar, frenteMar: u.frente_mar }, t); }
     return u;
   }
   r.post('/api/unidades', CAD, (c) => {
     const u = validarUnidade(c, c.body);
-    const id = db.run(`INSERT INTO unidade (empreendimento_id,numero,andar,coluna,planta_id,vista,frente_mar,vaga,preco) VALUES (?,?,?,?,?,?,?,?,?)`,
-      c.emp, u.numero, u.andar, u.coluna, u.planta_id, u.vista, u.frente_mar, u.vaga, u.preco).lastInsertRowid;
+    const id = db.run(`INSERT INTO unidade (empreendimento_id,torre_id,numero,rotulo,andar,coluna,planta_id,vista,frente_mar,vaga,preco) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      c.emp, u.torre_id, u.numero, rotuloDe(db, u.torre_id, u.numero), u.andar, u.coluna, u.planta_id, u.vista, u.frente_mar, u.vaga, u.preco).lastInsertRowid;
     auditar(c, 'unidade', id, 'criar', null, u);
     publicar(c.emp, 'unidade', { unidade_id: id });
     return { id };
@@ -125,8 +176,10 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
     const negociada = ['reservado', 'vendido'].includes(antes.status);
     if (negociada && u.preco !== antes.preco && 'preco' in c.body) throw new RegraErro('O preço de unidade reservada ou vendida não pode mudar.', 409);
     if (antes.status === 'vendido' && u.planta_id !== antes.planta_id) throw new RegraErro('Não é possível trocar a planta de uma unidade vendida.', 409);
+    if (negociada && (u.torre_id !== antes.torre_id || u.numero !== antes.numero)) throw new RegraErro('Unidade reservada ou vendida não muda de torre nem de número.', 409);
     if (negociada) u.preco = antes.preco;
-    db.run(`UPDATE unidade SET numero=?,andar=?,coluna=?,planta_id=?,vista=?,frente_mar=?,vaga=?,preco=? WHERE id=?`, u.numero, u.andar, u.coluna, u.planta_id, u.vista, u.frente_mar, u.vaga, u.preco, antes.id);
+    db.run(`UPDATE unidade SET torre_id=?,numero=?,rotulo=?,andar=?,coluna=?,planta_id=?,vista=?,frente_mar=?,vaga=?,preco=? WHERE id=?`,
+      u.torre_id, u.numero, rotuloDe(db, u.torre_id, u.numero), u.andar, u.coluna, u.planta_id, u.vista, u.frente_mar, u.vaga, u.preco, antes.id);
     auditar(c, 'unidade', antes.id, 'editar_cadastro', antes, u);
     publicar(c.emp, 'unidade', { unidade_id: antes.id });
     return { ok: true };
@@ -135,15 +188,15 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
     const u = doEmp(c, 'unidade', c.params.id);
     const historico = ['proposta', 'reserva_unidade', 'venda', 'pessoa', 'encomenda', 'conta', 'evento', 'chamado'].find((t) => db.get(`SELECT 1 x FROM ${t} WHERE unidade_id=? LIMIT 1`, u.id))
       || (db.get(`SELECT 1 x FROM cliente WHERE unidade_id=? LIMIT 1`, u.id) && 'cliente');
-    if (historico) throw new RegraErro(`O apto ${u.numero} tem histórico (${historico.replace('_', ' ')}). Bloqueie-o em vez de excluir.`, 409);
+    if (historico) throw new RegraErro(`O apto ${u.rotulo} tem histórico (${historico.replace('_', ' ')}). Bloqueie-o em vez de excluir.`, 409);
     db.run(`DELETE FROM unidade WHERE id=?`, u.id);
-    auditar(c, 'unidade', u.id, 'excluir', { numero: u.numero }, null);
+    auditar(c, 'unidade', u.id, 'excluir', { numero: u.rotulo }, null);
     publicar(c.emp, 'unidade', {});
     return { ok: true };
   });
-  /** Gera a grade andar × coluna; posições já ocupadas são mantidas. Número = andar + coluna com 2 dígitos (101, 102…). */
+  /** Gera a grade andar × coluna de uma torre; posições já ocupadas são mantidas. Número = andar + coluna com 2 dígitos (101, 102…). */
   r.post('/api/unidades/gerar', CAD, (c) => db.tx(() => {
-    const e = empAtual(c);
+    const e = torreDe(c, c.body.torre_id);
     const cols = Array.isArray(c.body.colunas) ? c.body.colunas : [];
     if (!cols.length) throw new RegraErro('Configure ao menos uma coluna.', 400);
     const andarIni = inteiro(c.body.andar_inicial ?? 1, 'Andar inicial', 1, e.andares);
@@ -154,10 +207,10 @@ export function registrarCadastros(r, { db, agora, auditar, publicar, doEmp, nao
       const planta = doEmp(c, 'planta', cfg.planta_id);
       for (let andar = andarIni; andar <= e.andares; andar++) {
         const numero = `${andar}${String(col).padStart(2, '0')}`;
-        if (db.get(`SELECT 1 x FROM unidade WHERE empreendimento_id=? AND ((andar=? AND coluna=?) OR numero=?)`, c.emp, andar, col, numero)) { mantidas++; continue; }
+        if (db.get(`SELECT 1 x FROM unidade WHERE torre_id=? AND ((andar=? AND coluna=?) OR numero=?)`, e.id, andar, col, numero)) { mantidas++; continue; }
         const preco = t ? precoUnidade({ area: planta.area, andar, frenteMar: cfg.frente_mar }, t) : null;
-        const id = db.run(`INSERT INTO unidade (empreendimento_id,numero,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?)`,
-          c.emp, numero, andar, col, planta.id, texto(cfg.vista) || '—', cfg.frente_mar ? 1 : 0, preco).lastInsertRowid;
+        const id = db.run(`INSERT INTO unidade (empreendimento_id,torre_id,numero,rotulo,andar,coluna,planta_id,vista,frente_mar,preco) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          c.emp, e.id, numero, rotuloDe(db, e.id, numero), andar, col, planta.id, texto(cfg.vista) || '—', cfg.frente_mar ? 1 : 0, preco).lastInsertRowid;
         auditar(c, 'unidade', id, 'gerar', null, { numero, planta: planta.codigo, preco });
         criadas++;
       }

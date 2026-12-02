@@ -64,8 +64,10 @@ test('empreendimento novo: plantas, grade de unidades com preço e regras de exc
   const us = (await api('GET', '/api/unidades')).json;
   assert.deepEqual(us.map((u) => u.numero).sort(), ['101', '102', '201', '202', '301', '302']);
   assert.equal(us.find((u) => u.numero === '301').preco, 612000); // 60 × (10000 + 2×100)
-  // não pode reduzir andares abaixo das unidades existentes
-  assert.equal((await api('PATCH', `/api/empreendimentos/${e.id}`, { andares: 2 })).status, 409);
+  // não pode reduzir os andares da torre abaixo das unidades existentes
+  const [torre] = (await api('GET', '/api/cadastros')).json.torres;
+  assert.equal(torre.nome, 'Torre única');
+  assert.equal((await api('PATCH', `/api/torres/${torre.id}`, { andares: 2 })).status, 409);
   // posição duplicada e vaga fora do padrão
   assert.equal((await api('POST', '/api/unidades', { numero: '999', andar: 1, coluna: 1, planta_id: p.id, vista: 'x' })).status, 409);
   const u101 = us.find((u) => u.numero === '101');
@@ -165,4 +167,92 @@ test('usuários: admin cria com senha provisória, reseta, desativa; troca da pr
   assert.equal((await a('PATCH', `/api/usuarios/${adminId}`, { ativo: false })).status, 409);
   // morador precisa de vínculo com uma pessoa
   assert.equal((await a('POST', '/api/usuarios', { nome: 'M', email: 'm@demo.local', papel: 'morador' })).status, 400);
+});
+
+test('torres: rótulos A-101/B-101, mesma numeração em torres diferentes, importação por torre', async () => {
+  const g = await login('gestor@demo.local');
+  const { json: e } = await g('POST', '/api/empreendimentos', { nome: 'Condomínio Duas Torres', andares: 2, unidades_por_andar: 2, torre_nome: 'Torre Norte', torre_codigo: 'n' }, 0);
+  const api = (m, c, b) => g(m, c, b, e.id);
+  const { json: p } = await api('POST', '/api/plantas', { codigo: 'A', nome: '2Q', area: 50 });
+  let cad = (await api('GET', '/api/cadastros')).json;
+  const norte = cad.torres[0];
+  assert.equal(norte.codigo, 'N');
+  await api('POST', '/api/unidades/gerar', { colunas: [{ coluna: 1, planta_id: p.id }, { coluna: 2, planta_id: p.id }] });
+  let us = (await api('GET', '/api/unidades')).json;
+  assert.deepEqual(us.map((u) => u.numero).sort(), ['101', '102', '201', '202'], 'com uma torre o rótulo é só o número');
+  // segunda torre: rótulos passam a levar o código
+  assert.equal((await api('POST', '/api/torres', { codigo: 'N', nome: 'dup', andares: 1, unidades_por_andar: 1 })).status, 409);
+  assert.equal((await api('POST', '/api/torres', { codigo: 'S-1', nome: 'x', andares: 1, unidades_por_andar: 1 })).status, 400);
+  const { json: sul } = await api('POST', '/api/torres', { codigo: 'S', nome: 'Torre Sul', andares: 3, unidades_por_andar: 1 });
+  assert.equal((await api('POST', '/api/unidades/gerar', { colunas: [{ coluna: 1, planta_id: p.id }] })).status, 400, 'com várias torres precisa informar qual');
+  assert.equal((await api('POST', '/api/unidades/gerar', { torre_id: sul.id, colunas: [{ coluna: 1, planta_id: p.id }] })).json.criadas, 3);
+  us = (await api('GET', '/api/unidades')).json;
+  assert.deepEqual(us.map((u) => u.numero).sort(), ['N-101', 'N-102', 'N-201', 'N-202', 'S-101', 'S-201', 'S-301']);
+  assert.equal(us.find((u) => u.numero === 'S-101').numero_torre, '101');
+  // limites são da torre
+  assert.equal((await api('POST', '/api/unidades', { torre_id: sul.id, numero: '401', andar: 4, coluna: 1, planta_id: p.id, vista: 'x' })).status, 400);
+  // renomear o código atualiza os rótulos; excluir torre com unidades é bloqueado
+  await api('PATCH', `/api/torres/${sul.id}`, { codigo: 'SL' });
+  assert.ok((await api('GET', '/api/unidades')).json.some((u) => u.numero === 'SL-301'));
+  assert.equal((await api('DELETE', `/api/torres/${sul.id}`)).status, 409);
+  // reserva usa o rótulo nas mensagens e o espelho devolve as torres
+  const s101 = us.find((u) => u.numero === 'S-101');
+  await api('POST', '/api/precos', { competencia: '2026-11', base_m2: 9000, incremento_andar: 0, agio_vista: 0 });
+  assert.equal((await api('POST', `/api/unidades/${s101.id}/reservar`, { novo_cliente_nome: 'Cliente Sul', horas: 48 })).status, 200);
+  const r2 = await api('POST', `/api/unidades/${s101.id}/reservar`, { novo_cliente_nome: 'Outro', horas: 48 });
+  assert.match(r2.json.erro, /SL-101/);
+  const esp = (await api('GET', '/api/espelho')).json;
+  assert.equal(esp.torres.length, 2);
+  // importação: aba Torres + coluna Torre; mesma numeração em torres diferentes
+  const imp = planilha({
+    torres: [{ codigo: 'N', nome: 'Torre Norte', andares: 2, unidades_por_andar: 2 }, { codigo: 'L', nome: 'Torre Leste', andares: 1, unidades_por_andar: 2 }],
+    unidades: [{ torre: 'L', numero: '101', andar: 1, coluna: 1, planta: 'A', vista: 'Leste' }, { torre: 'L', numero: '102', andar: 1, coluna: 2, planta: 'A', vista: 'Leste' },
+      { numero: '103', andar: 1, coluna: 1, planta: 'A', vista: 'sem torre' }, { torre: 'L', numero: '201', andar: 2, coluna: 1, planta: 'A', vista: 'fora' }],
+  });
+  const ri = (await api('POST', '/api/importacao', { modo: 'atualizar', arquivo: imp, aplicar: false })).json;
+  assert.ok(ri.erros.some((x) => x.linha === 4 && /informe a torre/.test(x.msg)));
+  assert.ok(ri.erros.some((x) => x.linha === 5 && /fora da torre L/.test(x.msg)));
+  const ok = planilha({ torres: [{ codigo: 'L', nome: 'Torre Leste', andares: 1, unidades_por_andar: 2 }],
+    unidades: [{ torre: 'L', numero: '101', andar: 1, coluna: 1, planta: 'A', vista: 'Leste' }, { torre: 'n', numero: '101', andar: 1, coluna: 1, planta: 'A', vista: 'Norte novo' }] });
+  const ro = (await api('POST', '/api/importacao', { modo: 'atualizar', arquivo: ok, aplicar: true })).json;
+  assert.deepEqual(ro.erros, []);
+  assert.deepEqual(ro.resumo.Unidades, { criados: 1, atualizados: 1 });
+  us = (await api('GET', '/api/unidades')).json;
+  assert.equal(us.find((u) => u.numero === 'N-101').vista, 'Norte novo');
+  assert.ok(us.some((u) => u.numero === 'L-101'));
+  // modelo preenchido traz a aba Torres e reimporta sem erros
+  const modelo = await api('GET', '/api/importacao/modelo?preenchido=1');
+  const lido = lerXlsx(modelo.buf);
+  assert.equal(lido.Torres.length, 4);
+  assert.deepEqual((await api('POST', '/api/importacao', { modo: 'atualizar', arquivo: modelo.buf.toString('base64'), aplicar: false })).json.erros, []);
+});
+
+test('banco antigo (sem torres) é migrado para uma torre única', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  const arq = join(dir, 'antigo.db');
+  const v = new DatabaseSync(arq);
+  v.exec(`CREATE TABLE empresa (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, criado_em TEXT);
+    CREATE TABLE empreendimento (id INTEGER PRIMARY KEY, empresa_id INTEGER NOT NULL, nome TEXT NOT NULL, bairro TEXT, situacao TEXT, entrega TEXT, andares INTEGER NOT NULL, unidades_por_andar INTEGER NOT NULL, sindico TEXT, criado_em TEXT);
+    CREATE TABLE planta (id INTEGER PRIMARY KEY, empreendimento_id INTEGER NOT NULL, codigo TEXT NOT NULL, nome TEXT NOT NULL, quartos INTEGER, suites INTEGER, vagas INTEGER, area REAL NOT NULL, ambientes_json TEXT NOT NULL DEFAULT '[]', taxa_condominio REAL NOT NULL DEFAULT 0);
+    CREATE TABLE unidade (id INTEGER PRIMARY KEY, empreendimento_id INTEGER NOT NULL REFERENCES empreendimento(id), numero TEXT NOT NULL, andar INTEGER NOT NULL, coluna INTEGER NOT NULL,
+      planta_id INTEGER NOT NULL REFERENCES planta(id), vista TEXT NOT NULL, frente_mar INTEGER NOT NULL DEFAULT 0, preco REAL, status TEXT NOT NULL DEFAULT 'disponivel', bloqueio_motivo TEXT, bloqueio_por INTEGER, vaga TEXT,
+      UNIQUE (empreendimento_id, numero), UNIQUE (empreendimento_id, andar, coluna));
+    CREATE TABLE pessoa (id INTEGER PRIMARY KEY, unidade_id INTEGER NOT NULL REFERENCES unidade(id), nome TEXT NOT NULL, papel TEXT NOT NULL, vinculo TEXT NOT NULL DEFAULT 'proprietario', telefone TEXT, email TEXT, acesso_app INTEGER NOT NULL DEFAULT 1, pode_retirar INTEGER NOT NULL DEFAULT 1, desde TEXT);
+    INSERT INTO empresa VALUES (1,'X',NULL); INSERT INTO empreendimento VALUES (1,1,'Velho',NULL,NULL,NULL,5,2,NULL,NULL);
+    INSERT INTO planta (id,empreendimento_id,codigo,nome,area) VALUES (1,1,'A','a',50);
+    INSERT INTO unidade (id,empreendimento_id,numero,andar,coluna,planta_id,vista,status) VALUES (7,1,'101',1,1,1,'x','vendido');
+    INSERT INTO pessoa (unidade_id,nome,papel) VALUES (7,'Morador','Titular');`);
+  v.close();
+  const novo = abrirBanco(arq);
+  const u = novo.get(`SELECT * FROM unidade WHERE id=7`);
+  assert.equal(u.rotulo, '101');
+  assert.equal(novo.get(`SELECT nome, andares FROM torre WHERE id=?`, u.torre_id).andares, 5);
+  assert.equal(novo.get(`SELECT unidade_id FROM pessoa`).unidade_id, 7);
+  assert.equal(novo.all(`PRAGMA foreign_key_check`).length, 0);
+  novo.raw.close();
+  rmSync(dir, { recursive: true, force: true });
 });

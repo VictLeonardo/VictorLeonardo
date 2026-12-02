@@ -177,6 +177,8 @@ export class Predio {
     this.ligarEventos();
   }
   destruir() { this.ro.disconnect(); this.parar(); }
+  /** Troca a sequência de imagens (ex.: outra torre), mantendo o ângulo quando possível. */
+  setFonte(fonte) { if (fonte === this.fonte) return; this.fonte = fonte; this.i = this.i % fonte.total; this.desenhar(); }
   setUnidades(lista) { this.unidades = new Map(lista.map((u) => [chaveDe(u.andar, u.coluna), u])); this.desenhar(); }
   setFiltro(fn) { this.filtro = fn; this.desenhar(); }
   setSelecionada(id) { this.sel = id; this.desenhar(); }
